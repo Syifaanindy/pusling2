@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "703360710910",
+    "project_id": "pusling-1b0e8",
+    "storage_bucket": "pusling-1b0e8.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:703360710910:android:3a272d29b5ca7f005c8daf",
+        "android_client_info": {
+          "package_name": "com.example.login"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCbY43Iwr40ZDBVEZLXgeMbNPSoFO9wTCM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
