@@ -4,7 +4,7 @@ import 'package:device_preview/device_preview.dart';
 import 'antrean.dart';
 import 'pendaftaran.dart';
 import 'main.dart';
-
+import 'login.dart';
 
 class Main extends StatelessWidget {
   const Main({Key? key}) : super(key: key);
