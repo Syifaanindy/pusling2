@@ -5,6 +5,7 @@ import 'dashboard.dart';
 import '../apoteker/manajemenObat.dart';
 import '../apoteker/dashboard_apoteker.dart';
 import '../dokter/dashboard_dokter.dart';
+import 'puskesmas/dashboard_puskesmas.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
@@ -295,9 +296,11 @@ class _LoginPageState extends State<LoginPage> {
           destinationPage = const DashboardDokter();
           break;
         case 'petugas':
-        case 'puskesmas':
           destinationPage = const Main();
           break;
+        case 'puskesmas':
+          destinationPage = const DashboardPuskesmas();
+          break;  
         default:
           await FirebaseAuth.instance.signOut();
           showMessage('Hak akses tidak dikenali.');
