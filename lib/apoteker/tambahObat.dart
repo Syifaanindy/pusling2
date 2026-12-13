@@ -1,36 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-
-// Data List Obat dengan Standar Kode KFA (Kamus Farmasi dan Alat Kesehatan)
-  final List<Map<String, dynamic>> obatList = [
-    {
-      'kodeKFA': '93000124',
-      'nama': 'Paracetamol',
-      'berat': '500 mg',
-      'bentuk': 'Tablet',
-      'stokAwal': 150,
-      'stokSekarang': 124,
-    },
-    {
-      'kodeKFA': '93000582',
-      'nama': 'Amoxicillin',
-      'berat': '500 mg',
-      'bentuk': 'Kapsul',
-      'stokAwal': 50,
-      'stokSekarang': 32,
-    },
-    {
-      'kodeKFA': '93001045',
-      'nama': 'Oralit',
-      'berat': '200 ml',
-      'bentuk': 'Sachet',
-      'stokAwal': 30,
-      'stokSekarang': 18,
-    },
-  ];
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 class TambahObatPage extends StatefulWidget {
-  const TambahObatPage({super.key});
+  final String? idJadwal;
+
+  const TambahObatPage({
+    super.key,
+    this.idJadwal,
+  });
 
   @override
   State<TambahObatPage> createState() => _TambahObatPageState();
@@ -45,44 +24,111 @@ class _TambahObatPageState extends State<TambahObatPage> {
 
   final _formKey = GlobalKey<FormState>();
 
-  final TextEditingController _kodeKFAController = TextEditingController();
-  final TextEditingController _namaController = TextEditingController();
-  final TextEditingController _beratController = TextEditingController();
-  final TextEditingController _stokAwalController = TextEditingController();
+  final TextEditingController _kodeKFAController =
+      TextEditingController();
+  final TextEditingController _namaController =
+      TextEditingController();
+  final TextEditingController _beratController =
+      TextEditingController();
+  final TextEditingController _hargaController =
+      TextEditingController();
+  final TextEditingController _stokAwalController =
+      TextEditingController();
 
   final List<String> daftarBentukSediaan = [
-    // Padat
     'Tablet',
     'Kapsul',
     'Serbuk',
     'Pil',
-
-    // Cair
     'Sirup',
     'Tetes',
-
-    // Semi-padat
     'Krim',
     'Gel',
+    'Sachet',
   ];
 
   String? _bentukController;
-  
-  void _simpanObatBaru() {
-    if (_formKey.currentState!.validate()) {
-      final int stokAwal = int.parse(_stokAwalController.text);
+  bool _isLoading = false;
 
-      final Map<String, dynamic> dataObatBaru = {
-        'kodeKFA': _kodeKFAController.text,
-        'nama': _namaController.text,
-        'berat': _beratController.text,
-        'bentuk': _bentukController ?? '',
-        'stokAwal': stokAwal,
-        'stokSekarang': stokAwal, // Stok awal otomatis jadi stok sekarang
-      };
+  Future<void> _simpanObatBaru() async {
+    if (!_formKey.currentState!.validate()) return;
 
-      Navigator.pop(context, dataObatBaru);
+    final user = FirebaseAuth.instance.currentUser;
+
+    if (user == null) {
+      _tampilkanPesan('Silakan login terlebih dahulu');
+      return;
     }
+
+    if (widget.idJadwal == null || widget.idJadwal!.isEmpty) {
+      _tampilkanPesan('Jadwal Pusling aktif tidak ditemukan');
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+    });
+
+    try {
+      final double harga =
+          double.parse(_hargaController.text.trim());
+
+      final int stokAwal =
+          int.parse(_stokAwalController.text.trim());
+
+      final firestore = FirebaseFirestore.instance;
+
+      // Membuat referensi dokumen obat
+      final obatRef = firestore.collection('Obat').doc();
+
+      // Membuat referensi dokumen stok
+      final stokRef = firestore.collection('StokObat').doc();
+
+      // Menyimpan kedua dokumen sekaligus
+      final batch = firestore.batch();
+
+      // Data master obat
+      batch.set(obatRef, {
+        'idObat': obatRef.id,
+        'namaObat': _namaController.text.trim(),
+        'harga': harga,
+        'kodeKFA': _kodeKFAController.text.trim(),
+        'berat': _beratController.text.trim(),
+        'bentuk': _bentukController!,
+      });
+
+      // Data stok untuk kegiatan Pusling
+      batch.set(stokRef, {
+        'idStokObat': stokRef.id,
+        'idObat': obatRef.id,
+        'idJadwal': widget.idJadwal,
+        'idUser': user.uid,
+        'stokAwal': stokAwal,
+        'stokAkhir': stokAwal,
+      });
+
+      await batch.commit();
+
+      if (!mounted) return;
+
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+
+      _tampilkanPesan('Gagal menyimpan obat: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  void _tampilkanPesan(String pesan) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(pesan)),
+    );
   }
 
   @override
@@ -90,6 +136,7 @@ class _TambahObatPageState extends State<TambahObatPage> {
     _kodeKFAController.dispose();
     _namaController.dispose();
     _beratController.dispose();
+    _hargaController.dispose();
     _stokAwalController.dispose();
     super.dispose();
   }
@@ -137,7 +184,10 @@ class _TambahObatPageState extends State<TambahObatPage> {
         ),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 20,
+          vertical: 16,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -146,7 +196,10 @@ class _TambahObatPageState extends State<TambahObatPage> {
               onTap: () => Navigator.pop(context),
               borderRadius: BorderRadius.circular(12),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: lightBlue,
                   borderRadius: BorderRadius.circular(12),
@@ -172,6 +225,7 @@ class _TambahObatPageState extends State<TambahObatPage> {
                 ),
               ),
             ),
+
             const SizedBox(height: 20),
 
             // HEADER FORM
@@ -215,7 +269,6 @@ class _TambahObatPageState extends State<TambahObatPage> {
                         ),
                       ),
                       const SizedBox(height: 4),
-                      
                     ],
                   ),
                 ),
@@ -247,15 +300,19 @@ class _TambahObatPageState extends State<TambahObatPage> {
                       label: 'Kode KFA',
                       controller: _kodeKFAController,
                       hint: 'Contoh: 93000124',
-                      keyboardType: TextInputType.number,
                     ),
+
                     const SizedBox(height: 16),
+
                     _buildInputField(
                       label: 'Nama obat',
                       controller: _namaController,
                       hint: 'Contoh: Paracetamol',
                     ),
+
                     const SizedBox(height: 16),
+
+                    // BENTUK SEDIAAN
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -292,13 +349,14 @@ class _TambahObatPageState extends State<TambahObatPage> {
                               fontSize: 13,
                             ),
                           ),
-                          items: daftarBentukSediaan
-                              .map<DropdownMenuItem<String>>((bentuk) {
+                          items: daftarBentukSediaan.map((bentuk) {
                             return DropdownMenuItem<String>(
                               value: bentuk,
                               child: Text(
                                 bentuk,
-                                style: GoogleFonts.inter(fontSize: 13),
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                ),
                               ),
                             );
                           }).toList(),
@@ -316,7 +374,8 @@ class _TambahObatPageState extends State<TambahObatPage> {
                           decoration: InputDecoration(
                             filled: true,
                             fillColor: const Color(0xFFF8FAFC),
-                            contentPadding: const EdgeInsets.symmetric(
+                            contentPadding:
+                                const EdgeInsets.symmetric(
                               horizontal: 16,
                               vertical: 14,
                             ),
@@ -327,19 +386,39 @@ class _TambahObatPageState extends State<TambahObatPage> {
                         ),
                       ],
                     ),
+
                     const SizedBox(height: 16),
+
                     _buildInputField(
                       label: 'Berat',
                       controller: _beratController,
                       hint: 'Contoh: 500 mg, 100 ml',
                     ),
+
                     const SizedBox(height: 16),
+
+                    _buildInputField(
+                      label: 'Harga obat',
+                      controller: _hargaController,
+                      hint: 'Contoh: 5000',
+                      keyboardType:
+                          const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      validasiAngka: true,
+                    ),
+
+                    const SizedBox(height: 16),
+
                     _buildInputField(
                       label: 'Stok awal',
                       controller: _stokAwalController,
                       hint: 'Contoh: 100',
                       keyboardType: TextInputType.number,
+                      validasiAngka: true,
+                      bilanganBulat: true,
                     ),
+
                     const SizedBox(height: 28),
 
                     // TOMBOL SIMPAN DATA
@@ -349,34 +428,48 @@ class _TambahObatPageState extends State<TambahObatPage> {
                       child: Container(
                         decoration: BoxDecoration(
                           gradient: const LinearGradient(
-                            colors: [primaryBlue, Color(0xFF0B87A6)],
+                            colors: [
+                              primaryBlue,
+                              Color(0xFF0B87A6),
+                            ],
                           ),
                           borderRadius: BorderRadius.circular(16),
                         ),
                         child: ElevatedButton(
-                          onPressed: _simpanObatBaru,
+                          onPressed:
+                              _isLoading ? null : _simpanObatBaru,
                           style: ElevatedButton.styleFrom(
                             backgroundColor: Colors.transparent,
+                            disabledBackgroundColor:
+                                Colors.transparent,
                             shadowColor: Colors.transparent,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16),
                             ),
                           ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(Icons.check, color: Colors.white),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Simpan obat',
-                                style: GoogleFonts.inter(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
+                          child: _isLoading
+                              ? const CircularProgressIndicator(
                                   color: Colors.white,
+                                )
+                              : Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.center,
+                                  children: [
+                                    const Icon(
+                                      Icons.check,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'Simpan obat',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
-                            ],
-                          ),
                         ),
                       ),
                     ),
@@ -396,6 +489,8 @@ class _TambahObatPageState extends State<TambahObatPage> {
     required TextEditingController controller,
     required String hint,
     TextInputType keyboardType = TextInputType.text,
+    bool validasiAngka = false,
+    bool bilanganBulat = false,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -429,6 +524,21 @@ class _TambahObatPageState extends State<TambahObatPage> {
             if (value == null || value.trim().isEmpty) {
               return '$label tidak boleh kosong';
             }
+
+            if (validasiAngka) {
+              final angka = bilanganBulat
+                  ? int.tryParse(value.trim())
+                  : double.tryParse(value.trim());
+
+              if (angka == null || angka < 0) {
+                return 'Masukkan $label yang valid';
+              }
+
+              if (label == 'Harga obat' && angka == 0) {
+                return 'Harga harus lebih dari 0';
+              }
+            }
+
             return null;
           },
           decoration: InputDecoration(
@@ -445,15 +555,20 @@ class _TambahObatPageState extends State<TambahObatPage> {
             ),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(14),
-              borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              borderSide:
+                  const BorderSide(color: Color(0xFFE2E8F0)),
             ),
             enabledBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(14),
-              borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              borderSide:
+                  const BorderSide(color: Color(0xFFE2E8F0)),
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(14),
-              borderSide: const BorderSide(color: primaryBlue, width: 1.5),
+              borderSide: const BorderSide(
+                color: primaryBlue,
+                width: 1.5,
+              ),
             ),
           ),
         ),

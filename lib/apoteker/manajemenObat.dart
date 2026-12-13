@@ -1,13 +1,21 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import '../main.dart';
+
 import 'dashboard_apoteker.dart';
-import 'tambahObat.dart'; 
+import 'tambahObat.dart';
 import 'editObat.dart';
 import '../login.dart';
+import 'obatNonaktif.dart';
 
 class ManajemenObatPage extends StatefulWidget {
-  const ManajemenObatPage({super.key});
+  final String? idJadwal;
+
+  const ManajemenObatPage({
+    super.key,
+    this.idJadwal,
+  });
 
   @override
   State<ManajemenObatPage> createState() => _ManajemenObatPageState();
@@ -22,84 +30,169 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
 
   bool _isKelolaAktif = false;
 
-  Future<void> _editObat(int index) async {
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+
+  // EDIT OBAT
+  Future<void> _editObat(
+    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+  ) async {
+    final data = doc.data();
+
     final hasil = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(
         builder: (context) => EditObatPage(
-          obat: obatList[index],
+          obat: {
+            'kodeKFA': data['kodeKFA'] ?? '',
+            'nama': data['namaObat'] ?? '',
+            'berat': data['berat'] ?? '',
+            'bentuk': data['bentuk'] ?? '',
+            'harga': data['harga'] ?? 0,
+          },
         ),
       ),
     );
 
-    if (hasil != null) {
-      setState(() {
-        obatList[index] = hasil;
+    if (hasil == null) return;
+
+    try {
+      await _firestore.collection('Obat').doc(doc.id).update({
+        'kodeKFA': hasil['kodeKFA'],
+        'namaObat': hasil['nama'],
+        'berat': hasil['berat'],
+        'bentuk': hasil['bentuk'],
+        'harga': hasil['harga'],
       });
+
+      if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Data obat berhasil diperbarui!'),
         ),
       );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal memperbarui obat: $e')),
+      );
     }
   }
 
-  void _ubahStok(int index, int perubahan) {
-    setState(() {
-      final stokSaatIni = obatList[index]['stokSekarang'] as int;
-      final stokBaru = stokSaatIni + perubahan;
-
-      if (stokBaru >= 0) {
-        obatList[index]['stokSekarang'] = stokBaru;
-      }
-    });
-  }
-
-  void _hapusObat(int index) {
-    final namaObat = obatList[index]['nama'];
-
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Hapus Obat'),
-          content: Text(
-            'Yakin ingin menghapus $namaObat?',
+  // HAPUS OBAT
+  
+Future<void> _hapusObat(String idObat, String namaObat) async {
+  final konfirmasi = await showDialog<bool>(
+    context: context,
+    builder: (context) {
+      return AlertDialog(
+        title: const Text('Hapus Obat'),
+        content: Text('Yakin ingin menghapus $namaObat?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Batal'),
           ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: const Text('Batal'),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text(
+              'Hapus',
+              style: TextStyle(color: Colors.red),
             ),
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  obatList.removeAt(index);
-                });
+          ),
+        ],
+      );
+    },
+  );
 
-                Navigator.pop(context);
+  if (konfirmasi != true) return;
 
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('$namaObat berhasil dihapus!'),
-                    backgroundColor: Colors.red,
-                  ),
-                );
-              },
-              child: const Text(
-                'Hapus',
-                style: TextStyle(color: Colors.red),
-              ),
-            ),
-          ],
-        );
-      },
+  try {
+    // Periksa riwayat stok obat.
+    final stok = await _firestore
+        .collection('StokObat')
+        .where('idObat', isEqualTo: idObat)
+        .limit(1)
+        .get();
+
+    if (stok.docs.isNotEmpty) {
+      // Jika memiliki riwayat stok, nonaktifkan obat.
+      await _firestore.collection('Obat').doc(idObat).update({
+        'statusAktif': false,
+      });
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$namaObat berhasil dinonaktifkan.'),
+        ),
+      );
+    } else {
+      // Jika belum memiliki riwayat stok, hapus permanen.
+      await _firestore.collection('Obat').doc(idObat).delete();
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$namaObat berhasil dihapus.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  } catch (e) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Gagal menghapus obat: $e')),
     );
   }
+}
 
+//NON AKTIF
+Future<void> _nonaktifkanObat(String idObat, String namaObat) async {
+  final konfirmasi = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Nonaktifkan Obat'),
+      content: Text(
+        'Apakah kamu yakin ingin menonaktifkan obat $namaObat?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Batal'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Nonaktifkan'),
+        ),
+      ],
+    ),
+  );
+
+  if (konfirmasi != true) return;
+
+  try {
+    await _firestore.collection('Obat').doc(idObat).update({
+      'statusAktif': false,
+    });
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$namaObat berhasil dinonaktifkan.')),
+    );
+  } catch (e) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Gagal menonaktifkan obat: $e')),
+    );
+  }
+}
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -179,7 +272,9 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
               onTap: () {
                 Navigator.pushAndRemoveUntil(
                   context,
-                  MaterialPageRoute(builder: (context) => const LoginPage()),
+                  MaterialPageRoute(
+                    builder: (context) => const LoginPage(),
+                  ),
                   (route) => false,
                 );
               },
@@ -207,8 +302,12 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
           ),
         ],
       ),
+
       body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 20,
+          vertical: 16,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -224,7 +323,10 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
               },
               borderRadius: BorderRadius.circular(12),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: lightBlue,
                   borderRadius: BorderRadius.circular(12),
@@ -250,6 +352,7 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
                 ),
               ),
             ),
+
             const SizedBox(height: 20),
 
             // HEADER APOTEKER
@@ -308,6 +411,47 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
 
             const SizedBox(height: 20),
 
+            // TOMBOL OBAT NONAKTIF
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const ObatNonaktifPage(),
+                      ),
+                    );
+                  },
+                  icon: const Icon(
+                    Icons.inventory_2_outlined,
+                    size: 17,
+                  ),
+                  label: Text(
+                    'Obat Nonaktif',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: primaryBlue,
+                    side: const BorderSide(color: primaryBlue),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 12),
+
             // KARTU DAFTAR OBAT
             Container(
               padding: const EdgeInsets.all(20),
@@ -322,30 +466,66 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
                   ),
                 ],
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  
-                  // ITEM DAFTAR OBAT
-                  ...List.generate(obatList.length, (index) {
-                    return _buildMedicineRow(index);
-                  }),
-                  
-                
-                ],
+              child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: _firestore
+                    .collection('Obat')
+                    .where('statusAktif', isEqualTo: true)
+                    .orderBy('namaObat')
+                    .snapshots(),
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: CircularProgressIndicator(),
+                      ),
+                    );
+                  }
+
+                  if (snapshot.hasError) {
+                    return const Text('Gagal memuat data obat.');
+                  }
+
+                  final docs = snapshot.data?.docs ?? [];
+
+                  if (docs.isEmpty) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          'Belum ada data obat.',
+                          style: GoogleFonts.inter(
+                            color: mutedText,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+
+                  return Column(
+                    children: List.generate(docs.length, (index) {
+                      return _buildMedicineRow(
+                        docs[index],
+                        index,
+                        docs.length,
+                      );
+                    }),
+                  );
+                },
               ),
             ),
+
             const SizedBox(height: 40),
           ],
         ),
       ),
 
-      // TOMBOL MELAYANG (+) UNTUK PINDAH HALAMAN FORM TAMBAH OBAT
+      // TOMBOL MELAYANG
       floatingActionButton: Row(
         mainAxisAlignment: MainAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Tombol Kelola Obat
           FloatingActionButton(
             heroTag: 'kelolaObat',
             onPressed: () {
@@ -363,28 +543,29 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
 
           const SizedBox(width: 12),
 
-          // Tombol Tambah Obat
           FloatingActionButton(
             heroTag: 'tambahObat',
             onPressed: () async {
-              final newObat = await Navigator.push<Map<String, dynamic>>(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const TambahObatPage(),
-                ),
-              );
-
-              if (newObat != null) {
-                setState(() {
-                  obatList.add(newObat);
-                });
-
+              if (widget.idJadwal == null ||
+                  widget.idJadwal!.isEmpty) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
-                    content: Text('Obat berhasil ditambahkan!'),
+                    content: Text(
+                      'Jadwal Pusling aktif belum ditemukan.',
+                    ),
                   ),
                 );
+                return;
               }
+
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => TambahObatPage(
+                    idJadwal: widget.idJadwal,
+                  ),
+                ),
+              );
             },
             backgroundColor: primaryBlue,
             tooltip: 'Tambah Obat',
@@ -411,7 +592,10 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
         child: SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 8,
+            ),
             child: Row(
               children: [
                 _buildNavItem(
@@ -453,181 +637,253 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
     );
   }
 
-  
-    Widget _buildMedicineRow(int index) {
-        final obat = obatList[index];
+  // ITEM DAFTAR OBAT
+  Widget _buildMedicineRow(
+    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+    int index,
+    int total,
+  ) {
+    final obat = doc.data();
 
-        return Column(
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-                Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                            // INFORMASI OBAT DI SEBELAH KIRI
-                            Expanded(
-                                child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                        // KODE KFA
-                                        Container(
-                                            padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 3,
-                                            ),
-                                            decoration: BoxDecoration(
-                                            color: lightBlue,
-                                            borderRadius: BorderRadius.circular(6),
-                                            ),
-                                            child: Text(
-                                            '${obat['kodeKFA']}',
-                                            style: GoogleFonts.inter(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.bold,
-                                                color: primaryBlue,
-                                            ),
-                                            ),
-                                        ),
-                                        const SizedBox(height: 8),
-
-                                        // NAMA OBAT
-                                        Text(
-                                            '${obat['nama']}',
-                                            style: GoogleFonts.inter(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.bold,
-                                            color: darkText,
-                                            ),
-                                        ),
-                                        const SizedBox(height: 5),
-
-                                        Row(
-                                            children: [
-                                                Text(
-                                                '${obat['berat']}',
-                                                style: GoogleFonts.inter(
-                                                    fontSize: 11,
-                                                    color: mutedText,
-                                                ),
-                                                ),
-                                                const SizedBox(width: 8),
-                                                Text(
-                                                '${obat['bentuk']}',
-                                                style: GoogleFonts.inter(
-                                                    fontSize: 11,
-                                                    color: primaryBlue,
-                                                ),
-                                                ),
-                                            ],
-                                        ),
-                                    ],
-                                ),
-                            ),
-
-                            const SizedBox(width: 5),
-
-                            // STOK AWAL DI SEBELAH KANAN
-                            SizedBox(
-                                width: 50,
-                                child: Column(
-                                    children: [
-                                        Text(
-                                            'Stok awal',
-                                            textAlign: TextAlign.center,
-                                            style: GoogleFonts.inter(
-                                            fontSize: 10,
-                                            color: mutedText,
-                                            ),
-                                        ),
-                                        const SizedBox(height: 13),
-                                        Text(
-                                            '${obat['stokAwal']}',
-                                            style: GoogleFonts.inter(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.bold,
-                                            color: darkText,
-                                            ),
-                                        ),
-                                    ],
-                                ),
-                            ),
-
-                            const SizedBox(width: 8),
-
-                            // STOK SEKARANG DI SEBELAH KANAN
-                            SizedBox(
-                                width: 75,
-                                child: Column(
-                                    children: [
-                                        Text(
-                                            'Stok sekarang',
-                                            textAlign: TextAlign.center,
-                                            style: GoogleFonts.inter(
-                                            fontSize: 10,
-                                            color: primaryBlue,
-                                            fontWeight: FontWeight.w600,
-                                            ),
-                                        ),
-                                        const SizedBox(height: 13),
-                                        Text(
-                                            '${obat['stokSekarang']}',
-                                            style: GoogleFonts.inter(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.bold,
-                                            color: primaryBlue,
-                                            ),
-                                        ),
-                                    ],
-                                ),
-                            ),
-                        ],
+              // INFORMASI OBAT DI SEBELAH KIRI
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // KODE KFA
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: lightBlue,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '${obat['kodeKFA'] ?? '-'}',
+                        style: GoogleFonts.inter(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: primaryBlue,
+                        ),
+                      ),
                     ),
-                ),
 
-                if (_isKelolaAktif)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
+                    const SizedBox(height: 8),
+
+                    // NAMA OBAT
+                    Text(
+                      '${obat['namaObat'] ?? '-'}',
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: darkText,
+                      ),
+                    ),
+
+                    const SizedBox(height: 5),
+
+                    // BERAT DAN BENTUK
+                    Row(
                       children: [
-                        TextButton.icon(
-                          onPressed: () => _editObat(index),
-                          icon: const Icon(
-                            Icons.edit_outlined,
-                            size: 16,
-                          ),
-                          label: const Text('Edit'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: primaryBlue,
+                        Text(
+                          '${obat['berat'] ?? '-'}',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            color: mutedText,
                           ),
                         ),
-
-                        TextButton.icon(
-                          onPressed: () => _hapusObat(index),
-                          icon: const Icon(
-                            Icons.delete_outline,
-                            size: 16,
-                          ),
-                          label: const Text('Hapus'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: Colors.red,
+                        const SizedBox(width: 8),
+                        Text(
+                          '${obat['bentuk'] ?? '-'}',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            color: primaryBlue,
                           ),
                         ),
                       ],
                     ),
-                  ),
 
-                if (index < obatList.length - 1)
-                    const Divider(
-                    color: Color(0xFFF1F5F9),
-                    height: 16,
-                    thickness: 2,
+                    const SizedBox(height: 6),
+
+                    // HARGA OBAT
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE8F8EF),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        'Rp ${obat['harga'] ?? 0}',
+                        style: GoogleFonts.inter(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: const Color(0xFF16A34A),
+                        ),
+                      ),
                     ),
+                  ],
+                ),
+              ),
+
+              const SizedBox(width: 5),
+
+              // DATA STOK DARI FIRESTORE
+              StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: widget.idJadwal == null
+                    ? null
+                    : _firestore
+                        .collection('StokObat')
+                        .where('idObat', isEqualTo: doc.id)
+                        .where('idJadwal', isEqualTo: widget.idJadwal)
+                        .limit(1)
+                        .snapshots(),
+                builder: (context, stokSnapshot) {
+                  final stokData =
+                      stokSnapshot.data?.docs.isNotEmpty == true
+                          ? stokSnapshot.data!.docs.first.data()
+                          : null;
+
+                  final stokAwal = stokData?['stokAwal'] ?? '-';
+                  final stokAkhir = stokData?['stokAkhir'] ?? '-';
+
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // STOK AWAL
+                      SizedBox(
+                        width: 50,
+                        child: Column(
+                          children: [
+                            Text(
+                              'Stok awal',
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                color: mutedText,
+                              ),
+                            ),
+                            const SizedBox(height: 13),
+                            Text(
+                              '$stokAwal',
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: darkText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      const SizedBox(width: 8),
+
+                      // STOK SEKARANG
+                      SizedBox(
+                        width: 75,
+                        child: Column(
+                          children: [
+                            Text(
+                              'Stok sekarang',
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                color: primaryBlue,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 13),
+                            Text(
+                              '$stokAkhir',
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: primaryBlue,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ],
-        );
-    }
+          ),
+        ),
 
+        // TOMBOL EDIT DAN HAPUS
+        if (_isKelolaAktif)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton.icon(
+                  onPressed: () => _editObat(doc),
+                  icon: const Icon(
+                    Icons.edit_outlined,
+                    size: 16,
+                  ),
+                  label: const Text('Edit'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: primaryBlue,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _hapusObat(
+                    doc.id,
+                    obat['namaObat'] ?? 'Obat',
+                  ),
+                  icon: const Icon(
+                    Icons.delete_outline,
+                    size: 16,
+                  ),
+                  label: const Text('Hapus'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.red,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _nonaktifkanObat(
+                    doc.id,
+                    obat['namaObat'] ?? 'Obat',
+                  ),
+                  icon: const Icon(
+                    Icons.archive_outlined,
+                    size: 16,
+                  ),
+                  label: const Text('Nonaktifkan'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.orange,
+                  ),
+                ),
+              ],
+            ),
+          ),
 
+        if (index < total - 1)
+          const Divider(
+            color: Color(0xFFF1F5F9),
+            height: 16,
+            thickness: 2,
+          ),
+      ],
+    );
+  }
+
+  // BOTTOM NAVIGATION ITEM
   Widget _buildNavItem({
     required IconData icon,
     required String label,
@@ -645,7 +901,9 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
             children: [
               Icon(
                 icon,
-                color: isActive ? primaryBlue : const Color(0xFF94A3B8),
+                color: isActive
+                    ? primaryBlue
+                    : const Color(0xFF94A3B8),
                 size: 22,
               ),
               const SizedBox(height: 4),
@@ -653,8 +911,11 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
                 label,
                 style: GoogleFonts.inter(
                   fontSize: 11,
-                  fontWeight: isActive ? FontWeight.bold : FontWeight.w500,
-                  color: isActive ? primaryBlue : const Color(0xFF94A3B8),
+                  fontWeight:
+                      isActive ? FontWeight.bold : FontWeight.w500,
+                  color: isActive
+                      ? primaryBlue
+                      : const Color(0xFF94A3B8),
                 ),
               ),
             ],

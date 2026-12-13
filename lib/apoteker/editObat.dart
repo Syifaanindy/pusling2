@@ -28,8 +28,8 @@ class _EditObatPageState extends State<EditObatPage> {
       TextEditingController();
   final TextEditingController _beratController =
       TextEditingController();
-  final TextEditingController _stokAwalController =
-      TextEditingController();
+  final TextEditingController _hargaController =
+    TextEditingController();
 
   final List<String> daftarBentukSediaan = [
     // Padat
@@ -53,15 +53,20 @@ class _EditObatPageState extends State<EditObatPage> {
   void initState() {
     super.initState();
 
-    // Mengisi form dengan data obat yang dipilih
-    _kodeKFAController.text = widget.obat['kodeKFA'].toString();
-    _namaController.text = widget.obat['nama'].toString();
-    _beratController.text = widget.obat['berat'].toString();
-    _stokAwalController.text = widget.obat['stokAwal'].toString();
+    _kodeKFAController.text =
+        widget.obat['kodeKFA']?.toString() ?? '';
+
+    _namaController.text =
+        widget.obat['nama']?.toString() ?? '';
+
+    _beratController.text =
+        widget.obat['berat']?.toString() ?? '';
+
+    _hargaController.text =
+        widget.obat['harga']?.toString() ?? '';
 
     _bentukController = widget.obat['bentuk'];
 
-    // Memastikan bentuk sediaan tersedia di dropdown
     if (_bentukController != null &&
         !daftarBentukSediaan.contains(_bentukController)) {
       daftarBentukSediaan.add(_bentukController!);
@@ -70,21 +75,16 @@ class _EditObatPageState extends State<EditObatPage> {
 
   void _simpanPerubahan() {
     if (_formKey.currentState!.validate()) {
-      final int? stokAwal = int.tryParse(_stokAwalController.text);
+      final int? harga = int.tryParse(_hargaController.text);
 
-      if (stokAwal == null) {
-        return;
-      }
+      if (harga == null) return;
 
       final Map<String, dynamic> dataObatDiperbarui = {
         'kodeKFA': _kodeKFAController.text.trim(),
         'nama': _namaController.text.trim(),
         'berat': _beratController.text.trim(),
         'bentuk': _bentukController ?? '',
-        'stokAwal': stokAwal,
-
-        // Stok sekarang tetap menggunakan nilai sebelumnya
-        'stokSekarang': widget.obat['stokSekarang'],
+        'harga': harga,
       };
 
       Navigator.pop(context, dataObatDiperbarui);
@@ -96,7 +96,7 @@ class _EditObatPageState extends State<EditObatPage> {
     _kodeKFAController.dispose();
     _namaController.dispose();
     _beratController.dispose();
-    _stokAwalController.dispose();
+    _hargaController.dispose();
     super.dispose();
   }
 
@@ -358,9 +358,9 @@ class _EditObatPageState extends State<EditObatPage> {
                     const SizedBox(height: 16),
 
                     _buildInputField(
-                      label: 'Stok awal',
-                      controller: _stokAwalController,
-                      hint: 'Contoh: 100',
+                      label: 'Harga',
+                      controller: _hargaController,
+                      hint: 'Contoh: 5000',
                       keyboardType: TextInputType.number,
                       isNumber: true,
                     ),

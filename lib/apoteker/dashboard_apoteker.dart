@@ -4,6 +4,7 @@ import '../antrean.dart';
 import '../apoteker/manajemenObat.dart';
 import '../main.dart';
 import '../login.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 class DashboardApoteker extends StatelessWidget {
   const DashboardApoteker({super.key});
@@ -192,13 +193,43 @@ class DashboardApoteker extends StatelessWidget {
                       title: 'Manajemen Obat',
                       color: const Color(0xFF36B49A),
                       backgroundColor: const Color(0xFFE6F8F2),
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const ManajemenObatPage(),
-                          ),
-                        );
+                      onTap: () async {
+                        try {
+                          final jadwal = await FirebaseFirestore.instance
+                              .collection('Jadwal')
+                              .doc('X36Omlyrjgp7u1TBfgbY')
+                              .get();
+
+                          if (!jadwal.exists) {
+                            if (!context.mounted) return;
+
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Data jadwal Pusling tidak ditemukan.'),
+                              ),
+                            );
+                            return;
+                          }
+
+                          if (!context.mounted) return;
+
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => ManajemenObatPage(
+                                idJadwal: jadwal.id,
+                              ),
+                            ),
+                          );
+                        } catch (e) {
+                          if (!context.mounted) return;
+
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Gagal mengambil jadwal: $e'),
+                            ),
+                          );
+                        }
                       },
                     ),
                   ),
