@@ -1,4 +1,3 @@
-
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -57,6 +56,7 @@ class _LoginPageState extends State<LoginPage> {
   UserRole selectedRole = UserRole.petugas;
   bool obscurePassword = true;
   bool rememberMe = true;
+  bool isLoggingIn = false;
 
   final usernameController = TextEditingController();
   final passwordController = TextEditingController();
@@ -71,6 +71,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   void showMessage(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
@@ -83,7 +84,7 @@ class _LoginPageState extends State<LoginPage> {
               fontWeight: FontWeight.w500,
             ),
           ),
-          backgroundColor: const Color(0xFF1689D3).withOpacity(0.5),
+          backgroundColor: const Color(0xFF1689D3).withOpacity(0.85),
           behavior: SnackBarBehavior.floating,
           margin: const EdgeInsets.only(
             bottom: 40,
@@ -94,7 +95,7 @@ class _LoginPageState extends State<LoginPage> {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
-          duration: const Duration(seconds: 2),
+          duration: const Duration(seconds: 3),
         ),
       );
   }
@@ -119,7 +120,6 @@ class _LoginPageState extends State<LoginPage> {
                 ),
               ),
             ),
-
             Align(
               alignment: Alignment.bottomCenter,
               child: Container(
@@ -145,7 +145,6 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                       ),
                       const SizedBox(height: 20),
-
                       Container(
                         width: 96,
                         height: 96,
@@ -160,7 +159,6 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                       ),
                       const SizedBox(height: 20),
-
                       Text(
                         'Pulihkan kata sandi',
                         textAlign: TextAlign.center,
@@ -171,7 +169,6 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                       ),
                       const SizedBox(height: 16),
-
                       Text(
                         'Silakan hubungi Admin Puskesmas untuk mendapatkan bantuan dalam mengatur ulang kata sandi akun Anda.',
                         textAlign: TextAlign.center,
@@ -182,7 +179,6 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                       ),
                       const SizedBox(height: 24),
-
                       SizedBox(
                         width: double.infinity,
                         height: 66,
@@ -227,139 +223,127 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 
+  Future<void> login() async {
+    if (isLoggingIn) return;
 
-    Future<void> login() async {
     final email = usernameController.text.trim();
     final password = passwordController.text;
 
-    // Validasi input
     if (email.isEmpty || password.isEmpty) {
-        showMessage('Email dan kata sandi harus diisi.');
-        return;
+      showMessage('Email dan kata sandi harus diisi.');
+      return;
     }
 
-    // Validasi format email
-    final emailRegex = RegExp(
-        r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
-    );
-
+    final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
     if (!emailRegex.hasMatch(email)) {
-        showMessage('Format email tidak valid.');
-        return;
+      showMessage('Format email tidak valid.');
+      return;
     }
+
+    setState(() => isLoggingIn = true);
 
     try {
-        // 1. Memeriksa akun melalui Firebase Authentication
-        final credential = await FirebaseAuth.instance
-            .signInWithEmailAndPassword(
+      final credential =
+          await FirebaseAuth.instance.signInWithEmailAndPassword(
         email: email,
         password: password,
-        );
+      );
 
-        final user = credential.user;
-
-        if (user == null) {
+      final user = credential.user;
+      if (user == null) {
         showMessage('Akun tidak ditemukan.');
         return;
-        }
+      }
 
-        // 2. Mengambil data pengguna dari Firestore
-        final userDoc = await FirebaseFirestore.instance
-            .collection('Users')
-            .doc(user.uid)
-            .get();
+      final userDoc = await FirebaseFirestore.instance
+          .collection('Users')
+          .doc(user.uid)
+          .get();
 
-        debugPrint('LOGIN UID: ${user.uid}');
-        debugPrint('DOCUMENT EXISTS: ${userDoc.exists}');
-        debugPrint('DOCUMENT DATA: ${userDoc.data()}');
+      debugPrint('LOGIN UID: ${user.uid}');
+      debugPrint('DOCUMENT EXISTS: ${userDoc.exists}');
+      debugPrint('DOCUMENT DATA: ${userDoc.data()}');
 
-        if (!userDoc.exists) {
+      if (!userDoc.exists) {
         await FirebaseAuth.instance.signOut();
-        showMessage('Data pengguna tidak ditemukan.');
+        showMessage('Data pengguna tidak ditemukan di Firestore (Users/${user.uid}).');
         return;
-        }
+      }
 
-        // 3. Mengambil role dari Firestore
-        final userData = userDoc.data()!;
-        final role = userData['role'];
+      final userData = userDoc.data()!;
+      final rawRole = userData['role'];
 
-        if (role is! String) {
+      if (rawRole is! String) {
         await FirebaseAuth.instance.signOut();
         showMessage('Hak akses pengguna tidak valid.');
         return;
-        }
+      }
 
-        // 4. Memeriksa kesesuaian role
-        if (role != selectedRole.name) {
+      final role = rawRole.trim().toLowerCase();
+      if (role != selectedRole.name) {
         await FirebaseAuth.instance.signOut();
-        showMessage('Role tidak sesuai dengan akun Anda.');
+        showMessage('Role akun "$role" tidak sesuai dengan pilihan "${selectedRole.name}".');
         return;
-        }
+      }
 
-        // 5. Menentukan halaman berdasarkan role
-        Widget destinationPage;
-
-        switch (role) {
+      Widget destinationPage;
+      switch (role) {
         case 'apoteker':
-            destinationPage = DashboardApoteker();
-            break;
-
+          destinationPage = DashboardApoteker();
+          break;
         case 'dokter':
-            destinationPage = const DashboardDokter();
-            break;
-
+          destinationPage = const DashboardDokter();
+          break;
         case 'petugas':
         case 'puskesmas':
-            destinationPage = const Main();
-            break;
-
+          destinationPage = const Main();
+          break;
         default:
-            await FirebaseAuth.instance.signOut();
-            showMessage('Hak akses tidak dikenali.');
-            return;
-        }
+          await FirebaseAuth.instance.signOut();
+          showMessage('Hak akses tidak dikenali.');
+          return;
+      }
 
-        if (!mounted) return;
+      if (!mounted) return;
 
-        // 6. Masuk ke dashboard
-        Navigator.pushReplacement(
+      Navigator.pushReplacement(
         context,
         MaterialPageRoute(
-            builder: (context) => destinationPage,
+          builder: (context) => destinationPage,
         ),
-        );
-
+      );
     } on FirebaseAuthException catch (e) {
-        String message;
-
-        switch (e.code) {
+      String message;
+      switch (e.code) {
         case 'invalid-email':
-            message = 'Format email tidak valid.';
-            break;
+          message = 'Format email tidak valid.';
+          break;
         case 'user-not-found':
         case 'invalid-credential':
-            message = 'Email atau kata sandi salah.';
-            break;
+          message = 'Email atau kata sandi salah.';
+          break;
         case 'wrong-password':
-            message = 'Kata sandi salah.';
-            break;
+          message = 'Kata sandi salah.';
+          break;
         case 'user-disabled':
-            message = 'Akun ini telah dinonaktifkan.';
-            break;
+          message = 'Akun ini telah dinonaktifkan.';
+          break;
         case 'too-many-requests':
-            message = 'Terlalu banyak percobaan. Coba lagi nanti.';
-            break;
+          message = 'Terlalu banyak percobaan. Coba lagi nanti.';
+          break;
         default:
-            message = 'Login gagal. Silakan coba kembali.';
-        }
-
-        showMessage(message);
-
+          message = 'Login gagal (${e.code}). Silakan coba kembali.';
+      }
+      showMessage(message);
     } catch (e) {
-        debugPrint('LOGIN ERROR: $e');
-        showMessage('Terjadi kesalahan saat login.');
-    }   
+      debugPrint('LOGIN ERROR: $e');
+      showMessage('Terjadi kesalahan saat login: $e');
+    } finally {
+      if (mounted) {
+        setState(() => isLoggingIn = false);
+      }
     }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -416,6 +400,7 @@ class _LoginPageState extends State<LoginPage> {
                       selectedRoleName: selectedRoleName,
                       onForgotPassword: showForgotPassword,
                       onLogin: login,
+                      isLoggingIn: isLoggingIn,
                     ),
                   ),
                 ),
@@ -577,6 +562,7 @@ class _LoginForm extends StatelessWidget {
   final String selectedRoleName;
   final VoidCallback onForgotPassword;
   final VoidCallback onLogin;
+  final bool isLoggingIn;
 
   const _LoginForm({
     required this.selectedRole,
@@ -590,6 +576,7 @@ class _LoginForm extends StatelessWidget {
     required this.selectedRoleName,
     required this.onForgotPassword,
     required this.onLogin,
+    required this.isLoggingIn,
   });
 
   @override
@@ -616,7 +603,6 @@ class _LoginForm extends StatelessWidget {
             fontSize: 13,
           ),
         ),
-
         GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
@@ -636,7 +622,6 @@ class _LoginForm extends StatelessWidget {
             );
           },
         ),
-
         const _FieldLabel(label: 'Email atau username'),
         const SizedBox(height: 6),
         _InputBox(
@@ -676,7 +661,6 @@ class _LoginForm extends StatelessWidget {
             ),
           ),
         ),
-
         const SizedBox(height: 8),
         Row(
           children: [
@@ -722,7 +706,7 @@ class _LoginForm extends StatelessWidget {
           width: double.infinity,
           height: 43,
           child: ElevatedButton(
-            onPressed: onLogin,
+            onPressed: isLoggingIn ? null : onLogin,
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF128FD0),
               foregroundColor: Colors.white,
@@ -732,20 +716,29 @@ class _LoginForm extends StatelessWidget {
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  'Masuk sebagai $selectedRoleName',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
+            child: isLoggingIn
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        'Masuk sebagai $selectedRoleName',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Icon(Icons.chevron_right_rounded, size: 20),
+                    ],
                   ),
-                ),
-                const SizedBox(width: 8),
-                const Icon(Icons.chevron_right_rounded, size: 20),
-              ],
-            ),
           ),
         ),
         const SizedBox(height: 12),
