@@ -87,13 +87,10 @@ class Main extends StatelessWidget {
                   ),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Text(
-                  'AP',
-                  style: GoogleFonts.inter(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                  ),
+                child: const Icon(
+                  Icons.logout_rounded,
+                  color: Colors.white,
+                  size: 20,
                 ),
               ),
             ),
@@ -239,14 +236,6 @@ class Main extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  Expanded(
-                    child: _buildQuickMenu(
-                      icon: Icons.receipt_long_outlined,
-                      title: 'Buat laporan',
-                      color: const Color(0xFFE6A637),
-                      backgroundColor: const Color(0xFFFFF5DE),
-                    ),
-                  ),
                 ],
               ),
 
