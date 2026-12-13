@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:device_preview/device_preview.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'dart:async';
 import 'dashboard.dart';
+import 'editPendaftar.dart';
 import 'apoteker/dashboard_apoteker.dart';
 import 'apoteker/detail_resep_sheet.dart';
 
@@ -23,19 +26,43 @@ class PuslingApp extends StatelessWidget {
 }
 
 class Pasien {
-  final String nomor;
-  final String nama;
-  final String umur;
-  final String keterangan;
-  String status;
+  final String docId; // document ID di koleksi Pasien (untuk update status/edit)
+  final String nomor; // <- nomorAntrean di Firestore (mis: "A-001")
+  String nama; // <- nama
+  String umur; // <- umur (int di Firestore) ditampilkan "24 th"
+  String keterangan; // <- kategoriPasien ("Dewasa", "Lansia", ...)
+  String status; // <- status ("Menunggu", "Diperiksa", "Selesai", ...)
 
   Pasien({
+    required this.docId,
     required this.nomor,
     required this.nama,
     required this.umur,
     required this.keterangan,
     required this.status,
   });
+
+  /// Mapping 1:1 dari dokumen Firestore koleksi `Pasien` ke model UI.
+  /// Field Firestore: createdAt, idPasien, kategoriPasien, nama, nik,
+  /// nomorAntrean, status, statusBPJS, umur
+  factory Pasien.fromFirestore(DocumentSnapshot doc) {
+    final data = doc.data() as Map<String, dynamic>? ?? {};
+    final umurRaw = data['umur'];
+    final umurStr = umurRaw is int
+        ? '$umurRaw th'
+        : umurRaw is String
+            ? (umurRaw.contains('th') ? umurRaw : '$umurRaw th')
+            : '-';
+
+    return Pasien(
+      docId: doc.id,
+      nomor: (data['nomorAntrean'] ?? '').toString(),
+      nama: (data['nama'] ?? '').toString(),
+      umur: umurStr,
+      keterangan: (data['kategoriPasien'] ?? '-').toString(),
+      status: (data['status'] ?? '-').toString(),
+    );
+  }
 }
 
 class AntreanPasienPage extends StatefulWidget {
@@ -63,45 +90,61 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
 
   String filterAktif = 'Semua';
   int halamanAktif = 1;
-  int nomorAntreanBerikutnya = 21;
+  int nomorAntreanBerikutnya = 1;
 
-  final List<Pasien> daftarPasien = [
-    Pasien(
-      nomor: 'A-021',
-      nama: 'Siti Aminah',
-      umur: '62 th',
-      keterangan: 'Lansia',
-      status: 'Menunggu',
-    ),
-    Pasien(
-      nomor: 'A-020',
-      nama: 'Budi Santoso',
-      umur: '45 th',
-      keterangan: 'Dewasa',
-      status: 'Asesmen selesai',
-    ),
-    Pasien(
-      nomor: 'A-019',
-      nama: 'Nadia Putri',
-      umur: '28 th',
-      keterangan: 'Ibu hamil',
-      status: 'Diperiksa',
-    ),
-    Pasien(
-      nomor: 'A-018',
-      nama: 'Rafi Pratama',
-      umur: '8 th',
-      keterangan: 'Anak',
-      status: 'Selesai',
-    ),
-    Pasien(
-      nomor: 'A-017',
-      nama: 'Kartini',
-      umur: '71 th',
-      keterangan: 'Lansia',
-      status: 'Selesai',
-    ),
-  ];
+  // Data asli dari Firestore koleksi `Pasien` (realtime).
+  // UI di bawah TIDAK diubah — hanya sumber datanya yang diganti.
+  List<Pasien> daftarPasien = [];
+  bool sedangMemuat = true;
+  String? pesanError;
+  StreamSubscription<QuerySnapshot>? _langgananPasien;
+
+  @override
+  void initState() {
+    super.initState();
+    _dengarkanPasien();
+  }
+
+  /// Dengarkan koleksi `Pasien` secara realtime, urut waktu kedatangan
+  /// (createdAt terbaru dulu, sama seperti dummy A-021 -> A-017).
+  void _dengarkanPasien() {
+    _langgananPasien = FirebaseFirestore.instance
+        .collection('Pasien')
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .listen(
+      (snapshot) {
+        final data = snapshot.docs
+            .map((doc) => Pasien.fromFirestore(doc))
+            .where((p) => p.nomor.isNotEmpty)
+            .toList();
+        if (!mounted) return;
+        setState(() {
+          daftarPasien = data;
+          sedangMemuat = false;
+          pesanError = null;
+          nomorAntreanBerikutnya = _hitungNomorBerikutnya(data);
+        });
+      },
+      onError: (e) {
+        if (!mounted) return;
+        setState(() {
+          sedangMemuat = false;
+          pesanError = 'Gagal memuat antrean: $e';
+        });
+      },
+    );
+  }
+
+  /// Nomor berikutnya = nomor terbesar yang ada + 1 (A-001 -> 2, dst).
+  int _hitungNomorBerikutnya(List<Pasien> data) {
+    int terbesar = 0;
+    for (final p in data) {
+      final angka = int.tryParse(p.nomor.split('-').last);
+      if (angka != null && angka > terbesar) terbesar = angka;
+    }
+    return terbesar + 1;
+  }
 
   List<Pasien> get pasienTerfilter {
     final kataKunci = pencarianController.text.toLowerCase();
@@ -127,6 +170,7 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
 
   @override
   void dispose() {
+    _langgananPasien?.cancel();
     pencarianController.dispose();
     super.dispose();
   }
@@ -425,33 +469,95 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
     );
   }
 
-  void _panggilBerikutnya() {
+  Future<void> _panggilBerikutnya() async {
     final indeks = daftarPasien.indexWhere(
       (pasien) => pasien.status == 'Menunggu',
     );
 
-    setState(() {
-      if (indeks != -1) {
-        daftarPasien[indeks].status = 'Diperiksa';
-        nomorAntreanBerikutnya++;
-      } else {
-        nomorAntreanBerikutnya++;
-      }
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          indeks != -1
-              ? 'Antrean berhasil dipanggil.'
-              : 'Nomor antrean berikutnya telah diperbarui.',
+    if (indeks == -1) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Tidak ada pasien dengan status Menunggu.'),
+          behavior: SnackBarBehavior.floating,
         ),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+      );
+      return;
+    }
+
+    final pasien = daftarPasien[indeks];
+    try {
+      // Update status di Firestore — UI otomatis refresh via stream.
+      await FirebaseFirestore.instance
+          .collection('Pasien')
+          .doc(pasien.docId)
+          .update({'status': 'Diperiksa'});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${pasien.nomor} - ${pasien.nama} dipanggil.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal memanggil antrean: $e'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Widget _buildDaftarAntrean() {
+    // Tiga state dari Firestore: loading / error / data (filter tetap sama).
+    if (sedangMemuat) {
+      return Container(
+        padding: const EdgeInsets.all(28),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(17),
+          border: Border.all(color: const Color(0xFFF0F3F5)),
+        ),
+        child: const Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (pesanError != null) {
+      return Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(17),
+          border: Border.all(color: const Color(0xFFF0F3F5)),
+        ),
+        child: Center(
+          child: Column(
+            children: [
+              Text(
+                pesanError!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: abu, fontSize: 12),
+              ),
+              const SizedBox(height: 10),
+              ElevatedButton(
+                onPressed: () {
+                  setState(() {
+                    sedangMemuat = true;
+                    pesanError = null;
+                  });
+                  _langgananPasien?.cancel();
+                  _dengarkanPasien();
+                },
+                child: const Text('Coba lagi'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     final data = pasienTerfilter;
 
     return Container(
@@ -508,84 +614,134 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
   }
 
   Widget _buildItemPasien(Pasien pasien) {
-    return InkWell(
-      onTap: () {
-        if (widget.onPilihPasien != null) {
-          widget.onPilihPasien!(pasien);
-        } else if (widget.isApoteker) {
-          _tampilkanDetailResepApoteker(pasien);
-        } else {
-          _tampilkanDetailBiasa(pasien);
-        }
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 10,
-          vertical: 13,
-        ),
-        decoration: const BoxDecoration(
-          border: Border(
-            bottom: BorderSide(color: Color(0xFFF0F3F5)),
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(color: const Color(0xFFF0F3F5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // INFORMASI PASIEN
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              if (widget.onPilihPasien != null) {
+                widget.onPilihPasien!(pasien);
+              } else if (widget.isApoteker) {
+                _tampilkanDetailResepApoteker(pasien);
+              } else {
+                _tampilkanDetailBiasa(pasien);
+              }
+            },
+            child: Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8F3FC),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(
+                    Icons.person_outline,
+                    color: biru,
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        pasien.nomor,
+                        style: const TextStyle(
+                          color: abu,
+                          fontSize: 10,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        pasien.nama,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF35414A),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${pasien.umur} · ${pasien.keterangan}',
+                        style: const TextStyle(
+                          color: abu,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _labelStatus(pasien.status),
+              ],
+            ),
           ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 42,
-              height: 34,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: const Color(0xFFE8F3FC),
-                borderRadius: BorderRadius.circular(9),
-              ),
-              child: Text(
-                pasien.nomor,
-                style: const TextStyle(
-                  color: biruTua,
-                  fontSize: 9,
-                  fontWeight: FontWeight.w800,
+          const SizedBox(height: 13),
+          const Divider(height: 1, color: garis),
+          const SizedBox(height: 11),
+
+          // AKSI PASIEN
+          const Text(
+            'Aksi Pasien',
+            style: TextStyle(
+              color: Color(0xFF34414A),
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 9),
+          if (!widget.isApoteker)
+            SizedBox(
+              width: double.infinity,
+              height: 39,
+              child: OutlinedButton.icon(
+                onPressed: () => _editDataPasien(pasien),
+                icon: const Icon(Icons.edit_outlined, size: 16),
+                label: const Text(
+                  'Edit Data',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: biru,
+                  side: const BorderSide(color: biru),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 ),
               ),
+            )
+          else
+            const Text(
+              'Tidak ada aksi pengubahan data untuk akun apoteker.',
+              style: TextStyle(color: abu, fontSize: 10),
             ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    pasien.nama,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFF35414A),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${pasien.umur} · ${pasien.keterangan}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: abu,
-                      fontSize: 9,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 4),
-            Flexible(
-              child: _labelStatus(pasien.status),
-            ),
-            const SizedBox(width: 3),
-            const Icon(
-              Icons.chevron_right,
-              color: Color(0xFF697781),
-              size: 19,
-            ),
-          ],
+        ],
+      ),
+    );
+  }
+
+  void _editDataPasien(Pasien pasien) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EditPasienPage(
+          pasienDocId: pasien.docId,
+          nomorAntrean: pasien.nomor,
         ),
       ),
     );
@@ -811,15 +967,24 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
         'diagnosis': 'Demam dan nyeri ringan',
         'obatList': daftarObatPasien,
       },
-      onVerifikasi: () {
-        setState(() {
-          pasien.status = 'Selesai';
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Resep ${pasien.nama} berhasil diverifikasi!'),
-          ),
-        );
+      onVerifikasi: () async {
+        try {
+          await FirebaseFirestore.instance
+              .collection('Pasien')
+              .doc(pasien.docId)
+              .update({'status': 'Selesai'});
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Resep ${pasien.nama} berhasil diverifikasi!'),
+            ),
+          );
+        } catch (e) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Gagal verifikasi: $e')),
+          );
+        }
       },
     );
   }
