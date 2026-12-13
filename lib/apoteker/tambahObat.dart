@@ -95,6 +95,7 @@ class _TambahObatPageState extends State<TambahObatPage> {
         'kodeKFA': _kodeKFAController.text.trim(),
         'berat': _beratController.text.trim(),
         'bentuk': _bentukController!,
+        'statusAktif': true,
       });
 
       // Data stok untuk kegiatan Pusling
