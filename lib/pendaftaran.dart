@@ -1,7 +1,21 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:device_preview/device_preview.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'firebase_options.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Init Firebase (di web: DefaultFirebaseOptions.currentPlatform memilih config `web`).
+  // Dicek dulu supaya aman kalau file ini dibuka dari main.dart yang sudah init.
+  if (Firebase.apps.isEmpty) {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  }
+
   runApp(
     DevicePreview(
       enabled: true,
@@ -52,8 +66,10 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
   String selectedKategori = 'Dewasa';
   bool isCekGulaDarah = false;
 
-  
   bool isReadOnly = false;
+
+  // True saat sedang menulis ke Firestore (cegah klik dobel -> data dobel)
+  bool _isSaving = false;
 
   @override
   void dispose() {
@@ -68,21 +84,243 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
     super.dispose();
   }
 
-  void _submitForm() {
-    if (nikController.text.trim().isEmpty || namaController.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Mohon lengkapi NIK dan Nama Lengkap terlebih dahulu!'),
-          backgroundColor: Colors.red,
+  void _showError(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.red,
+      ),
+    );
+  }
+
+  // Error Firebase ditampilkan sebagai dialog (bukan Snackbar yang hilang
+  // dalam beberapa detik) supaya kodenya selalu terbaca: permission-denied,
+  // unavailable, dll.
+  void _showFirebaseError(FirebaseException e) {
+    final projectId = Firebase.app().options.projectId;
+    debugPrint(
+      '[SIMPAN-FIREBASE] GAGAL project=$projectId code=${e.code} message=${e.message}',
+    );
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Gagal menyimpan'),
+        content: Text(
+          'Kode: ${e.code}\n'
+          'Pesan: ${e.message ?? '-'}\n'
+          'Project tujuan: $projectId\n\n'
+          'Kalau kodenya permission-denied, biasanya penyebabnya: '
+          'belum login, atau Firestore Rules belum mengizinkan '
+          'tulis ke koleksi Pasien, Pendaftaran, dan AsesmenAwal.',
         ),
-      );
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Mengerti'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  double? _parseDouble(String text) {
+    // Terima input dengan koma desimal, contoh: "55,5"
+    return double.tryParse(text.trim().replaceAll(',', '.'));
+  }
+
+  String? _validasiForm() {
+    final nik = nikController.text.trim().replaceAll(' ', '');
+    if (nik.isEmpty) return 'NIK wajib diisi.';
+    if (!RegExp(r'^\d+$').hasMatch(nik) || nik.length != 16) {
+      return 'NIK harus berupa 16 digit angka.';
+    }
+    if (namaController.text.trim().isEmpty) {
+      return 'Nama lengkap wajib diisi.';
+    }
+    final umur = int.tryParse(usiaController.text.trim());
+    if (umur == null || umur <= 0 || umur > 150) {
+      return 'Usia wajib diisi dengan angka yang valid (1-150 tahun).';
+    }
+    final bb = _parseDouble(bbController.text);
+    if (bb == null || bb <= 0) {
+      return 'Berat badan wajib diisi dengan angka yang valid.';
+    }
+    final tb = _parseDouble(tbController.text);
+    if (tb == null || tb <= 0) {
+      return 'Tinggi badan wajib diisi dengan angka yang valid.';
+    }
+    final sistolik = int.tryParse(sistolikController.text.trim());
+    final diastolik = int.tryParse(diastolikController.text.trim());
+    if (sistolik == null || diastolik == null || sistolik <= 0 || diastolik <= 0) {
+      return 'Tekanan darah (sistolik/diastolik) wajib diisi dengan angka yang valid.';
+    }
+    if (sistolik <= diastolik) {
+      return 'Sistolik harus lebih besar dari diastolik.';
+    }
+    return null;
+  }
+
+  void _submitForm() {
+    final error = _validasiForm();
+    if (error != null) {
+      _showError(error);
       return;
     }
 
-    
+    // Tahap 1: kunci form untuk dicek kembali. Belum menulis ke Firebase.
     setState(() {
       isReadOnly = true;
     });
+  }
+
+  /// Tahap 2: tombol "Sudah Benar, Kirim" benar-benar menyimpan ke Firestore.
+  /// Pasien + Pendaftaran + AsesmenAwal ditulis dalam satu WriteBatch (atomik):
+  /// kalau salah satu gagal, semuanya dibatalkan, tidak ada data setengah.
+  Future<void> _simpanKeFirebase() async {
+    if (_isSaving) return;
+
+    final error = _validasiForm();
+    if (error != null) {
+      _showError(error);
+      setState(() => isReadOnly = false);
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      final db = FirebaseFirestore.instance;
+      final projectId = Firebase.app().options.projectId;
+      final platform = kIsWeb ? 'web' : defaultTargetPlatform.name;
+      debugPrint(
+        '[SIMPAN-FIREBASE] mulai platform=$platform project=$projectId',
+      );
+
+      // Pakai .doc() dulu supaya id-nya bisa langsung dipakai sebagai
+      // field idPasien/idPendaftaran/idAsesmen sekaligus kunci relasi antar-koleksi.
+      final pasienRef = db.collection('Pasien').doc();
+      final pendaftaranRef = db.collection('Pendaftaran').doc();
+      final asesmenRef = db.collection('AsesmenAwal').doc();
+
+      final sistolik = int.parse(sistolikController.text.trim());
+      final diastolik = int.parse(diastolikController.text.trim());
+
+      // Nomor antrean hari ini: A-001, A-002, dst.
+      // berdasarkan jumlah dokumen Pasien yang dibuat hari ini.
+      final now = DateTime.now();
+      final awalHari =
+          Timestamp.fromDate(DateTime(now.year, now.month, now.day));
+      final pasienHariIni = await db
+          .collection('Pasien')
+          .where('createdAt', isGreaterThanOrEqualTo: awalHari)
+          .get();
+      final nomorAntrean =
+          'A-${(pasienHariIni.size + 1).toString().padLeft(3, '0')}';
+
+      final batch = db.batch();
+
+      // Koleksi Pasien
+      batch.set(pasienRef, {
+        'idPasien': pasienRef.id,
+        'nik': nikController.text.trim().replaceAll(' ', ''),
+        'nama': namaController.text.trim(),
+        'statusBPJS': selectedPembayaran,
+        'umur': int.parse(usiaController.text.trim()),
+        'kategoriPasien': selectedKategori,
+        'nomorAntrean': nomorAntrean,
+        'status': 'Menunggu',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      // Koleksi Pendaftaran — jembatan Pasien ↔ Jadwal/Pelayanan/Biaya.
+      // idPelayanan, idBiaya, idUser dikosongkan (null) dulu sesuai permintaan,
+      // idJadwal juga null sampai ada pilihan jadwal di form.
+      batch.set(pendaftaranRef, {
+        'idPendaftaran': pendaftaranRef.id,
+        'idPasien': pasienRef.id,
+        'idJadwal': null,
+        'idUser': null,
+        'idPelayanan': null,
+        'idBiaya': null,
+        'waktuDaftar': FieldValue.serverTimestamp(),
+      });
+
+      // Koleksi AsesmenAwal (idPendaftaran = id dokumen Pendaftaran di atas).
+      // tekananDarah disimpan sebagai string "sistolik/diastolik", mis: "120/80".
+      batch.set(asesmenRef, {
+        'idAsesmen': asesmenRef.id,
+        'idPendaftaran': pendaftaranRef.id,
+        'idPasien': pasienRef.id,
+        'bb': _parseDouble(bbController.text),
+        'tb': _parseDouble(tbController.text),
+        'tekananDarah': '$sistolik/$diastolik',
+        'catatanAwal': catatanController.text.trim(),
+        'cekGulaDarah': isCekGulaDarah,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      await batch.commit();
+      debugPrint(
+        '[SIMPAN-FIREBASE] commit berhasil project=$projectId '
+        'idPasien=${pasienRef.id} idPendaftaran=${pendaftaranRef.id} '
+        'nomorAntrean=$nomorAntrean',
+      );
+
+      // Baca balik langsung dari server: memastikan dokumen benar-benar
+      // sudah ada di Firestore project ini, bukan hanya tersimpan lokal.
+      String statusVerifikasi;
+      try {
+        final cekPasien = await pasienRef.get(
+          const GetOptions(source: Source.server),
+        );
+        final cekDaftar = await pendaftaranRef.get(
+          const GetOptions(source: Source.server),
+        );
+        statusVerifikasi = (cekPasien.exists && cekDaftar.exists)
+            ? 'Terverifikasi di server: ADA (Pasien + Pendaftaran)'
+            : 'Terverifikasi di server: TIDAK ADA';
+        debugPrint('[SIMPAN-FIREBASE] $statusVerifikasi');
+      } on FirebaseException catch (e) {
+        statusVerifikasi =
+            'Verifikasi server gagal (${e.code}), commit tetap dilaporkan berhasil';
+        debugPrint('[SIMPAN-FIREBASE] verifikasi gagal: ${e.code}');
+      }
+
+      if (!mounted) return;
+
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Berhasil'),
+          content: Text(
+            'Pasien ${namaController.text.trim()} tersimpan.\n'
+            'Nomor antrean: $nomorAntrean\n'
+            'idPasien: ${pasienRef.id}\n'
+            'idPendaftaran: ${pendaftaranRef.id}\n'
+            'Project tujuan: $projectId\n'
+            'Platform: $platform\n'
+            '$statusVerifikasi',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+
+      if (!mounted) return;
+      Navigator.pop(context);
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      _showFirebaseError(e);
+    } catch (e) {
+      if (!mounted) return;
+      _showError('Terjadi kesalahan saat menyimpan: $e');
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
   }
 
   @override
@@ -140,10 +378,25 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                             ),
                           ],
                         ),
-                        CircleAvatar(
-                          radius: 18,
-                          backgroundColor: Colors.grey[100],
-                          child: const Icon(Icons.close, color: Colors.grey, size: 20),
+                        Material(
+                          color: Colors.grey[100],
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () {
+                              // Balik ke Beranda (dashboard).
+                              // Karena halaman ini dibuka pakai Navigator.push
+                              // dari dashboard, cukup pop saja.
+                              if (Navigator.canPop(context)) {
+                                Navigator.pop(context);
+                              }
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.all(8),
+                              child: Icon(Icons.close,
+                                  color: Colors.grey, size: 20),
+                            ),
+                          ),
                         )
                       ],
                     ),
@@ -166,7 +419,7 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                     const SizedBox(height: 16),
 
                     _buildLabel('NIK', isRequired: true),
-                    _buildTextField(controller: nikController, hintText: '16 digit NIK'),
+                    _buildTextField(controller: nikController, hintText: '16 digit NIK', keyboardType: TextInputType.number),
 
                     _buildLabel('Nama lengkap', isRequired: true),
                     _buildTextField(controller: namaController, hintText: 'Nama sesuai identitas'),
@@ -178,7 +431,7 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               _buildLabel('Usia', isRequired: true),
-                              _buildTextField(controller: usiaController, hintText: 'Tahun'),
+                              _buildTextField(controller: usiaController, hintText: 'Tahun', keyboardType: TextInputType.number),
                             ],
                           ),
                         ),
@@ -221,7 +474,7 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               _buildLabelWithUnit('Berat badan', 'kg', isRequired: true),
-                              _buildTextField(controller: bbController, hintText: 'Contoh: 55'),
+                              _buildTextField(controller: bbController, hintText: 'Contoh: 55', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
                             ],
                           ),
                         ),
@@ -231,7 +484,7 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               _buildLabelWithUnit('Tinggi badan', 'cm', isRequired: true),
-                              _buildTextField(controller: tbController, hintText: 'Contoh: 160'),
+                              _buildTextField(controller: tbController, hintText: 'Contoh: 160', keyboardType: const TextInputType.numberWithOptions(decimal: true)),
                             ],
                           ),
                         ),
@@ -241,12 +494,12 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                     _buildLabelWithUnit('Tekanan darah', 'mmHg', isRequired: true),
                     Row(
                       children: [
-                        Expanded(child: _buildTextField(controller: sistolikController, hintText: 'Sistolik')),
+                        Expanded(child: _buildTextField(controller: sistolikController, hintText: 'Sistolik', keyboardType: TextInputType.number)),
                         const Padding(
                           padding: EdgeInsets.symmetric(horizontal: 12),
                           child: Text('/', style: TextStyle(color: Colors.grey, fontSize: 16)),
                         ),
-                        Expanded(child: _buildTextField(controller: diastolikController, hintText: 'Diastolik')),
+                        Expanded(child: _buildTextField(controller: diastolikController, hintText: 'Diastolik', keyboardType: TextInputType.number)),
                       ],
                     ),
 
@@ -367,11 +620,13 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                           Expanded(
                             flex: 1,
                             child: OutlinedButton(
-                              onPressed: () {
-                                setState(() {
-                                  isReadOnly = false; // Membuka kunci form untuk diedit lagi
-                                });
-                              },
+                              onPressed: _isSaving
+                                  ? null
+                                  : () {
+                                      setState(() {
+                                        isReadOnly = false; // Membuka kunci form untuk diedit lagi
+                                      });
+                                    },
                               style: OutlinedButton.styleFrom(
                                 padding: const EdgeInsets.symmetric(vertical: 14),
                                 side: const BorderSide(color: Color(0xFFCBD5E1)),
@@ -390,15 +645,7 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                           Expanded(
                             flex: 2,
                             child: ElevatedButton(
-                              onPressed: () {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Berhasil! Antrean telah dikirim.'),
-                                    backgroundColor: Colors.green,
-                                  ),
-                                );
-                                Navigator.pop(context);
-                              },
+                              onPressed: _isSaving ? null : _simpanKeFirebase,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: const Color(0xFF007CBA),
                                 padding: const EdgeInsets.symmetric(vertical: 14),
@@ -407,13 +654,35 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                                   borderRadius: BorderRadius.circular(24),
                                 ),
                               ),
-                              child: const Text(
-                                'Sudah Benar, Kirim',
-                                style: TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13),
-                              ),
+                              child: _isSaving
+                                  ? const Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                        SizedBox(width: 8),
+                                        Text(
+                                          'Menyimpan...',
+                                          style: TextStyle(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 13),
+                                        ),
+                                      ],
+                                    )
+                                  : const Text(
+                                      'Sudah Benar, Kirim',
+                                      style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13),
+                                    ),
                             ),
                           ),
                         ],
@@ -499,11 +768,13 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
     required TextEditingController controller,
     required String hintText,
     int maxLines = 1,
+    TextInputType keyboardType = TextInputType.text,
   }) {
     return TextField(
       controller: controller,
       enabled: !isReadOnly, // Menonaktifkan input jika isReadOnly = true
       maxLines: maxLines,
+      keyboardType: keyboardType,
       style: TextStyle(
         color: isReadOnly ? Colors.black87 : Colors.black,
         fontWeight: isReadOnly ? FontWeight.bold : FontWeight.normal,

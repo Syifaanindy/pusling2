@@ -1,3 +1,4 @@
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:device_preview/device_preview.dart';
@@ -5,6 +6,7 @@ import 'antrean.dart';
 import 'pendaftaran.dart';
 import 'main.dart';
 import 'login.dart';
+import 'pelayanan.dart';
 
 class Main extends StatelessWidget {
   const Main({Key? key}) : super(key: key);
@@ -15,276 +17,249 @@ class Main extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-        backgroundColor: const Color(0xFFF7F9FC),
-        appBar: AppBar(
-          backgroundColor: Colors.white,
-          foregroundColor: Colors.blue,
-          elevation: 0,
-          title: const Row(
-            children: [
-              Icon(Icons.favorite_border),
-              SizedBox(width: 8),
-              Text('Pusling+'),
-            ],
-          ),
-          actions: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: const Color(0xFFF0F4F8),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  const Icon(
-                    Icons.notifications_none_rounded,
-                    color: Color(0xFF334155),
-                    size: 22,
+      backgroundColor: const Color(0xFFF7F9FC),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        foregroundColor: Colors.blue,
+        elevation: 0,
+        title: const Row(
+          children: [
+            Icon(Icons.favorite_border),
+            SizedBox(width: 8),
+            Text('Pusling+'),
+          ],
+        ),
+        actions: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0F4F8),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                const Icon(
+                  Icons.notifications_none_rounded,
+                  color: Color(0xFF334155),
+                  size: 22,
+                ),
+                Positioned(
+                  top: 10,
+                  right: 11,
+                  child: Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFE11D48),
+                      shape: BoxShape.circle,
+                    ),
                   ),
-                  Positioned(
-                    top: 10,
-                    right: 11,
-                    child: Container(
-                      width: 7,
-                      height: 7,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFE11D48),
-                        shape: BoxShape.circle,
-                      ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Padding(
+            padding: const EdgeInsets.only(right: 20),
+            child: InkWell(
+              onTap: () {
+                Navigator.pushAndRemoveUntil(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const LoginPage(),
+                  ),
+                  (route) => false,
+                );
+              },
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [
+                      Color(0xFF1686D2),
+                      Color(0xFF0D91B9),
+                    ],
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  'AP',
+                  style: GoogleFonts.inter(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+
+      body: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // SAPAAN
+              const Text(
+                'Minggu, 27 September 2026',
+                style: TextStyle(color: Colors.grey),
+              ),
+              const SizedBox(height: 8),
+
+              const Text(
+                'Selamat Pagi, Sari!',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: darkText,
+                ),
+              ),
+              const SizedBox(height: 4),
+
+              const Text(
+                'Petugas Pusling',
+                style: TextStyle(color: Colors.blue),
+              ),
+              const SizedBox(height: 24),
+
+              _buildTodayCard(),
+              const SizedBox(height: 24),
+
+              // RINGKASAN HARI INI
+              _buildSectionTitle(
+                'Ringkasan hari ini',
+                'Pembaruan secara real-time',
+                trailing: _buildLiveBadge(),
+              ),
+              const SizedBox(height: 16),
+
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildStatCard(
+                      '24',
+                      'Total pasien',
+                      Colors.blue,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _buildStatCard(
+                      '08',
+                      'Menunggu pelayanan',
+                      Colors.orange,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _buildStatCard(
+                      '16',
+                      'Sudah dilayani',
+                      Colors.teal,
                     ),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(width: 10),
-            Padding(
-              padding: const EdgeInsets.only(right: 20),
-              child: InkWell(
-                onTap: () {
-                  Navigator.pushAndRemoveUntil(
-                    context,
-                    MaterialPageRoute(builder: (context) => const LoginPage()),
-                    (route) => false,
-                  );
-                },
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  width: 40,
-                  height: 40,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF1686D2), Color(0xFF0D91B9)],
-                    ),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(
-                    'AP',
-                    style: GoogleFonts.inter(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
+
+              const SizedBox(height: 28),
+
+              // AKSES CEPAT
+              _buildSectionTitle(
+                'Akses cepat',
+                'Kelola layanan Pusling',
+                trailing: const SizedBox.shrink(),
               ),
-            ),
-          ],
-        ),
+              const SizedBox(height: 16),
 
-        body: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // SAPAAN
-                const Text(
-                  'Minggu, 27 September 2026',
-                  style: TextStyle(color: Colors.grey),
-                ),
-                const SizedBox(height: 8),
-
-                const Text(
-                  'Selamat Pagi, Sari!',
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: darkText,
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildQuickMenu(
+                      icon: Icons.person_add_alt_1,
+                      title: 'Daftar & Asesmen',
+                      color: const Color(0xFF3994E8),
+                      backgroundColor: const Color(0xFFEAF4FF),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) =>
+                                const RegistrasiScreen(),
+                          ),
+                        );
+                      },
+                    ),
                   ),
-                ),
-                const SizedBox(height: 4),
-
-                const Text(
-                  'Petugas Pusling',
-                  style: TextStyle(color: Colors.blue),
-                ),
-                const SizedBox(height: 24),
-
-                
-                _buildTodayCard(),
-                const SizedBox(height: 24),
-
-                
-                _buildSectionTitle(
-                  'Ringkasan hari ini',
-                  'Pembaruan secara real-time',
-                  trailing: _buildLiveBadge(),
-                ),
-                const SizedBox(height: 16),
-
-                Row(
-                  children: [
-                    Expanded(
-                      child: _buildStatCard(
-                        '24',
-                        'Total pasien',
-                        Colors.blue,
-                      ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _buildQuickMenu(
+                      icon: Icons.monitor_heart_outlined,
+                      title: 'Pasien hari ini',
+                      color: const Color(0xFF36B49A),
+                      backgroundColor: const Color(0xFFE6F8F2),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) =>
+                                const AntreanPasienPage(),
+                          ),
+                        );
+                      },
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _buildStatCard(
-                        '08',
-                        'Menunggu pelayanan',
-                        Colors.orange,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _buildStatCard(
-                        '16',
-                        'Sudah dilayani',
-                        Colors.teal,
-                      ),
-                    ),
-                  ],
-                ),
-
-                const SizedBox(height: 28),
-
-                
-                _buildSectionTitle(
-                  'Akses cepat',
-                  'Kelola layanan Pusling',
-                  trailing: const SizedBox.shrink(),
-                ),
-                const SizedBox(height: 16),
-
-                Row(
-                  children: [
-                    Expanded(
-                      child:_buildQuickMenu(
-                        icon: Icons.person_add_alt_1,
-                        title: 'Daftar & Asesmen',
-                        color: const Color(0xFF3994E8),
-                        backgroundColor: const Color(0xFFEAF4FF),
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => const RegistrasiScreen(),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _buildQuickMenu(
-                        icon: Icons.monitor_heart_outlined,
-                        title: 'Pasien hari ini',
-                        color: const Color(0xFF36B49A),
-                        backgroundColor: const Color(0xFFE6F8F2),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-
-                Row(
-                  children: [
-                    Expanded(
-                      child: _buildQuickMenu(
-                        icon: Icons.favorite_border,
-                        title: 'Layanan & biaya',
-                        color: const Color(0xFFE47791),
-                        backgroundColor: const Color(0xFFFFEEF2),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _buildQuickMenu(
-                        icon: Icons.receipt_long_outlined,
-                        title: 'Buat laporan',
-                        color: const Color(0xFFE6A637),
-                        backgroundColor: const Color(0xFFFFF5DE),
-                      ),
-                    ),
-                  ],
-                ),
-
-                const SizedBox(height: 28),
-
-                // ANTREAN TERBARU
-                _buildSectionTitle(
-                  'Antrean terbaru',
-                  'Daftar pasien hari ini',
-                  trailing: TextButton(
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const AntreanPasienPage(),
-                        ),
-                      );
-                    },
-                    child: const Text('Lihat semua'),
                   ),
-                ),
-                const SizedBox(height: 16),
+                ],
+              ),
+              const SizedBox(height: 12),
 
-                _buildPatientCard(
-                  queueNumber: 'A-017',
-                  name: 'Budi Santoso',
-                  details: '45 tahun • Laki-laki',
-                  status: 'Selesai',
-                  statusColor: const Color(0xFF269B7B),
-                  statusBackground: const Color(0xFFE4F7EF),
-                ),
-                const SizedBox(height: 12),
+              Row(
+                children: [
+                 Expanded(
+                    child: _buildQuickMenu(
+                      icon: Icons.favorite_border,
+                      title: 'Layanan & biaya',
+                      color: const Color(0xFFE47791),
+                      backgroundColor: const Color(0xFFFFEEF2),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const BiayaLayananPage(),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _buildQuickMenu(
+                      icon: Icons.receipt_long_outlined,
+                      title: 'Buat laporan',
+                      color: const Color(0xFFE6A637),
+                      backgroundColor: const Color(0xFFFFF5DE),
+                    ),
+                  ),
+                ],
+              ),
 
-                _buildPatientCard(
-                  queueNumber: 'A-018',
-                  name: 'Siti Aminah',
-                  details: '32 tahun • Perempuan',
-                  status: 'Dilayani',
-                  statusColor: const Color(0xFF3478D4),
-                  statusBackground: const Color(0xFFE8F1FF),
-                ),
-                const SizedBox(height: 12),
-
-                _buildPatientCard(
-                  queueNumber: 'A-019',
-                  name: 'Andi Pratama',
-                  details: '27 tahun • Laki-laki',
-                  status: 'Menunggu',
-                  statusColor: const Color(0xFFD99424),
-                  statusBackground: const Color(0xFFFFF3D9),
-                ),
-
-                const SizedBox(height: 24),
-              ],
-            ),
+              const SizedBox(height: 28),
+            ],
           ),
         ),
-        bottomNavigationBar: _buildBottomNavigation(context),
+      ),
+
+      bottomNavigationBar: _buildBottomNavigation(context),
     );
   }
 
-  
   Widget _buildTodayCard() {
     return Container(
       width: double.infinity,
@@ -321,7 +296,6 @@ class Main extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-
               const Expanded(
                 child: Text(
                   'BERLANGSUNG HARI INI',
@@ -331,7 +305,6 @@ class Main extends StatelessWidget {
                   ),
                 ),
               ),
-
               const Text(
                 'Detail',
                 style: TextStyle(
@@ -340,7 +313,6 @@ class Main extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
-
               const Icon(
                 Icons.chevron_right,
                 color: Colors.white,
@@ -348,9 +320,7 @@ class Main extends StatelessWidget {
               ),
             ],
           ),
-
           const SizedBox(height: 26),
-
           const Text(
             'Pusling Kelurahan Sukamaju',
             style: TextStyle(
@@ -359,9 +329,7 @@ class Main extends StatelessWidget {
               fontWeight: FontWeight.w500,
             ),
           ),
-
           const SizedBox(height: 18),
-
           const Wrap(
             spacing: 18,
             runSpacing: 10,
@@ -404,9 +372,7 @@ class Main extends StatelessWidget {
               ),
             ],
           ),
-
           const SizedBox(height: 26),
-
           ClipRRect(
             borderRadius: BorderRadius.circular(20),
             child: const LinearProgressIndicator(
@@ -418,9 +384,7 @@ class Main extends StatelessWidget {
               ),
             ),
           ),
-
           const SizedBox(height: 12),
-
           Row(
             children: [
               const Expanded(
@@ -446,7 +410,6 @@ class Main extends StatelessWidget {
     );
   }
 
-  
   Widget _buildSectionTitle(
     String title,
     String subtitle, {
@@ -487,7 +450,6 @@ class Main extends StatelessWidget {
     );
   }
 
-  
   Widget _buildLiveBadge() {
     return Container(
       padding: const EdgeInsets.symmetric(
@@ -508,7 +470,6 @@ class Main extends StatelessWidget {
     );
   }
 
-  
   Widget _buildStatCard(
     String number,
     String label,
@@ -543,8 +504,7 @@ class Main extends StatelessWidget {
       ),
     );
   }
-  
-  
+
   Widget _buildQuickMenu({
     required IconData icon,
     required String title,
@@ -597,99 +557,6 @@ class Main extends StatelessWidget {
     );
   }
 
-  
-  Widget _buildPatientCard({
-    required String queueNumber,
-    required String name,
-    required String details,
-    required String status,
-    required Color statusColor,
-    required Color statusBackground,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: const Color(0xFFEAF4FF),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: const Icon(
-              Icons.person_outline,
-              color: Color(0xFF3994E8),
-              size: 26,
-            ),
-          ),
-
-          const SizedBox(width: 12),
-
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  queueNumber,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: mutedText,
-                  ),
-                ),
-                const SizedBox(height: 4),
-
-                Text(
-                  name,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: darkText,
-                  ),
-                ),
-                const SizedBox(height: 4),
-
-                Text(
-                  details,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: mutedText,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(width: 6),
-
-          Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 9,
-              vertical: 7,
-            ),
-            decoration: BoxDecoration(
-              color: statusBackground,
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Text(
-              status,
-              style: TextStyle(
-                fontSize: 10,
-                color: statusColor,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-  
-  
   Widget _buildBottomNavigation(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
@@ -762,7 +629,6 @@ class Main extends StatelessWidget {
     );
   }
 
-  
   Widget _buildNavItem({
     required IconData icon,
     required String label,
@@ -801,6 +667,4 @@ class Main extends StatelessWidget {
       ),
     );
   }
-
-
 }
