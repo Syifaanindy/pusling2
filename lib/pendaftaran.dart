@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:device_preview/device_preview.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'firebase_options.dart';
 
@@ -64,7 +65,10 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
 
   String selectedPembayaran = 'BPJS';
   String selectedKategori = 'Dewasa';
-  bool isCekGulaDarah = false;
+
+  // Tahap 3: id dokumen Layanan yang dipilih (checkbox, boleh banyak).
+  // Disimpan ke Pendaftaran.idPelayanan sebagai array of string.
+  Set<String> selectedLayananIds = {};
 
   bool isReadOnly = false;
 
@@ -85,10 +89,23 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
   }
 
   void _showError(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
         backgroundColor: Colors.red,
+      ),
+    );
+  }
+
+  void _showSuccess(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: const Color(0xFF16A34A),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 4),
       ),
     );
   }
@@ -111,7 +128,8 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
           'Project tujuan: $projectId\n\n'
           'Kalau kodenya permission-denied, biasanya penyebabnya: '
           'belum login, atau Firestore Rules belum mengizinkan '
-          'tulis ke koleksi Pasien, Pendaftaran, dan AsesmenAwal.',
+          'tulis ke koleksi Pasien, Pendaftaran, Transaksi, AsesmenAwal, dan '
+          'Counters (penyimpan nomor urut idPasien).',
         ),
         actions: [
           TextButton(
@@ -126,6 +144,28 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
   double? _parseDouble(String text) {
     // Terima input dengan koma desimal, contoh: "55,5"
     return double.tryParse(text.trim().replaceAll(',', '.'));
+  }
+
+  int _parseHarga(dynamic value) {
+    if (value is int) return value;
+    if (value is double) return value.toInt();
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value) ?? 0;
+    return 0;
+  }
+
+  String _formatRupiah(num harga) {
+    String angka = harga.toInt().toString();
+    String hasil = '';
+    int hitung = 0;
+    for (int i = angka.length - 1; i >= 0; i--) {
+      hasil = angka[i] + hasil;
+      hitung++;
+      if (hitung % 3 == 0 && i != 0) {
+        hasil = '.$hasil';
+      }
+    }
+    return 'Rp$hasil';
   }
 
   String? _validasiForm() {
@@ -174,8 +214,10 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
   }
 
   /// Tahap 2: tombol "Sudah Benar, Kirim" benar-benar menyimpan ke Firestore.
-  /// Pasien + Pendaftaran + AsesmenAwal ditulis dalam satu WriteBatch (atomik):
-  /// kalau salah satu gagal, semuanya dibatalkan, tidak ada data setengah.
+  /// Pasien + Pendaftaran + Transaksi + AsesmenAwal + counter idPasien
+  /// ditulis dalam satu transaction (atomik): kalau salah satu gagal,
+  /// semuanya dibatalkan, tidak ada data setengah dan nomor urut
+  /// tidak terbuang.
   Future<void> _simpanKeFirebase() async {
     if (_isSaving) return;
 
@@ -188,6 +230,19 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
 
     setState(() => _isSaving = true);
     try {
+      // idUser = petugas yang sedang login. Wajib ada, kalau null berarti
+      // sesi habis / belum login (misal halaman dibuka langsung tanpa login).
+      final currentUser = FirebaseAuth.instance.currentUser;
+      if (currentUser == null) {
+        _showError('Sesi login habis. Silakan login ulang sebagai petugas.');
+        setState(() {
+          _isSaving = false;
+          isReadOnly = false;
+        });
+        return;
+      }
+      final idUserLogin = currentUser.uid;
+
       final db = FirebaseFirestore.instance;
       final projectId = Firebase.app().options.projectId;
       final platform = kIsWeb ? 'web' : defaultTargetPlatform.name;
@@ -195,11 +250,23 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
         '[SIMPAN-FIREBASE] mulai platform=$platform project=$projectId',
       );
 
-      // Pakai .doc() dulu supaya id-nya bisa langsung dipakai sebagai
-      // field idPasien/idPendaftaran/idAsesmen sekaligus kunci relasi antar-koleksi.
-      final pasienRef = db.collection('Pasien').doc();
       final pendaftaranRef = db.collection('Pendaftaran').doc();
       final asesmenRef = db.collection('AsesmenAwal').doc();
+      final transaksiRef = db.collection('Transaksi').doc();
+
+      // totalBiaya = jumlah hargaLayanan yang dicentang di tahap 3.
+      // Diambil dari server supaya tidak mengandalkan hitungan di UI.
+      int totalBiaya = 0;
+      if (selectedLayananIds.isNotEmpty) {
+        for (final id in selectedLayananIds) {
+          final layananSnap =
+              await db.collection('Layanan').doc(id).get();
+          final data = layananSnap.data();
+          if (data != null) {
+            totalBiaya += _parseHarga(data['hargaLayanan']);
+          }
+        }
+      }
 
       final sistolik = int.parse(sistolikController.text.trim());
       final diastolik = int.parse(diastolikController.text.trim());
@@ -216,52 +283,119 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
       final nomorAntrean =
           'A-${(pasienHariIni.size + 1).toString().padLeft(3, '0')}';
 
-      final batch = db.batch();
+      // idPasien berurutan: P00001, P00002, dst.
+      // Nomornya diambil dari dokumen counter Counters/pasien (field
+      // lastNumber) di dalam transaction di bawah, BUKAN dari hitung jumlah
+      // dokumen Pasien: cara hitung jumlah bisa memberi nomor yang sama
+      // kalau dua pendaftaran berjalan bersamaan, dan bisa memakai ulang
+      // nomor pasien yang sudah dihapus.
+      final counterRef = db.collection('Counters').doc('pasien');
 
-      // Koleksi Pasien
-      batch.set(pasienRef, {
-        'idPasien': pasienRef.id,
-        'nik': nikController.text.trim().replaceAll(' ', ''),
-        'nama': namaController.text.trim(),
-        'statusBPJS': selectedPembayaran,
-        'umur': int.parse(usiaController.text.trim()),
-        'kategoriPasien': selectedKategori,
-        'nomorAntrean': nomorAntrean,
-        'status': 'Menunggu',
-        'createdAt': FieldValue.serverTimestamp(),
+      // Nilai awal counter kalau dokumen counter-nya belum ada (pertama
+      // kali fitur ini dipakai): jumlah pasien yang sudah ada, supaya
+      // nomornya nyambung. Setelah transaction pertama berhasil, angka di
+      // dokumen counter yang dipakai, jadi blok pembacaan jumlah ini
+      // hanya jalan sekali saja.
+      var seedCounter = 0;
+      if (!(await counterRef.get()).exists) {
+        seedCounter = (await db.collection('Pasien').get()).size;
+      }
+
+      // Diisi di dalam transaction. Transaction bisa dijalankan ulang
+      // oleh Firestore kalau ada contention, jadi nilai yang terpakai
+      // adalah nilai dari percobaan terakhir yang berhasil commit.
+      late String idPasien;
+      late DocumentReference<Map<String, dynamic>> pasienRef;
+
+      await db.runTransaction((txn) async {
+        final counterSnap = await txn.get(counterRef);
+        final lastNumber =
+            (counterSnap.data()?['lastNumber'] as num?)?.toInt() ??
+                seedCounter;
+
+        var nomorPasien = lastNumber + 1;
+        var calonIdPasien =
+            'P${nomorPasien.toString().padLeft(5, '0')}';
+        var calonRef = db.collection('Pasien').doc(calonIdPasien);
+
+        // Jaga-jaga kalau counter pernah di-reset manual dan nomor itu
+        // sudah dipakai pasien lain: cari nomor kosong berikutnya.
+        while ((await txn.get(calonRef)).exists) {
+          nomorPasien++;
+          calonIdPasien =
+              'P${nomorPasien.toString().padLeft(5, '0')}';
+          calonRef = db.collection('Pasien').doc(calonIdPasien);
+        }
+
+        idPasien = calonIdPasien;
+        pasienRef = calonRef;
+
+        // Simpan nomor yang dipakai supaya pendaftaran berikutnya
+        // mendapat nomor sesudahnya.
+        txn.set(counterRef, {
+          'lastNumber': nomorPasien,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+
+        // Koleksi Pasien — document ID sekaligus field-nya "P00001", dst.
+        // Keduanya harus sama karena halaman dokter/resep membuka pasien
+        // dengan .doc(idPasien).
+        txn.set(pasienRef, {
+          'idPasien': idPasien,
+          'nik': nikController.text.trim().replaceAll(' ', ''),
+          'nama': namaController.text.trim(),
+          'statusBPJS': selectedPembayaran,
+          'umur': int.parse(usiaController.text.trim()),
+          'kategoriPasien': selectedKategori,
+          'nomorAntrean': nomorAntrean,
+          'status': 'Menunggu',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+
+        // Koleksi Pendaftaran — jembatan Pasien ↔ Jadwal/Pelayanan.
+        // idPelayanan berisi ARRAY id dokumen Layanan yang dicentang di
+        // tahap 3 (boleh kosong = []). idUser = UID petugas yang login.
+        // idJadwal masih null sampai ada pilihan jadwal di form lain.
+        // Field idBiaya sudah tidak dipakai lagi, jadi tidak disimpan.
+        txn.set(pendaftaranRef, {
+          'idPendaftaran': pendaftaranRef.id,
+          'idPasien': idPasien,
+          'idJadwal': null,
+          'idUser': idUserLogin,
+          'idPelayanan': selectedLayananIds.toList(),
+          'waktuDaftar': FieldValue.serverTimestamp(),
+        });
+
+        // Koleksi Transaksi — dibuat otomatis sekali per Pendaftaran.
+        // idTransaksi = id dokumennya sendiri.
+        // idUser = UID petugas yang login (sama seperti di Pendaftaran).
+        // totalBiaya = jumlah hargaLayanan yang dipilih di tahap 3.
+        txn.set(transaksiRef, {
+          'idTransaksi': transaksiRef.id,
+          'idPendaftaran': pendaftaranRef.id,
+          'idUser': idUserLogin,
+          'totalBiaya': totalBiaya,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+
+        // Koleksi AsesmenAwal (idPendaftaran = id dokumen Pendaftaran di atas).
+        // tekananDarah disimpan sebagai string "sistolik/diastolik",
+        // mis: "120/80".
+        txn.set(asesmenRef, {
+          'idAsesmen': asesmenRef.id,
+          'idPendaftaran': pendaftaranRef.id,
+          'idPasien': idPasien,
+          'bb': _parseDouble(bbController.text),
+          'tb': _parseDouble(tbController.text),
+          'tekananDarah': '$sistolik/$diastolik',
+          'catatanAwal': catatanController.text.trim(),
+          'createdAt': FieldValue.serverTimestamp(),
+        });
       });
-
-      // Koleksi Pendaftaran — jembatan Pasien ↔ Jadwal/Pelayanan/Biaya.
-      // idPelayanan, idBiaya, idUser dikosongkan (null) dulu sesuai permintaan,
-      // idJadwal juga null sampai ada pilihan jadwal di form.
-      batch.set(pendaftaranRef, {
-        'idPendaftaran': pendaftaranRef.id,
-        'idPasien': pasienRef.id,
-        'idJadwal': null,
-        'idUser': null,
-        'idPelayanan': null,
-        'idBiaya': null,
-        'waktuDaftar': FieldValue.serverTimestamp(),
-      });
-
-      // Koleksi AsesmenAwal (idPendaftaran = id dokumen Pendaftaran di atas).
-      // tekananDarah disimpan sebagai string "sistolik/diastolik", mis: "120/80".
-      batch.set(asesmenRef, {
-        'idAsesmen': asesmenRef.id,
-        'idPendaftaran': pendaftaranRef.id,
-        'idPasien': pasienRef.id,
-        'bb': _parseDouble(bbController.text),
-        'tb': _parseDouble(tbController.text),
-        'tekananDarah': '$sistolik/$diastolik',
-        'catatanAwal': catatanController.text.trim(),
-        'cekGulaDarah': isCekGulaDarah,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-
-      await batch.commit();
       debugPrint(
         '[SIMPAN-FIREBASE] commit berhasil project=$projectId '
         'idPasien=${pasienRef.id} idPendaftaran=${pendaftaranRef.id} '
+        'idTransaksi=${transaksiRef.id} totalBiaya=$totalBiaya '
         'nomorAntrean=$nomorAntrean',
       );
 
@@ -275,9 +409,13 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
         final cekDaftar = await pendaftaranRef.get(
           const GetOptions(source: Source.server),
         );
-        statusVerifikasi = (cekPasien.exists && cekDaftar.exists)
-            ? 'Terverifikasi di server: ADA (Pasien + Pendaftaran)'
-            : 'Terverifikasi di server: TIDAK ADA';
+        final cekTransaksi = await transaksiRef.get(
+          const GetOptions(source: Source.server),
+        );
+        statusVerifikasi =
+            (cekPasien.exists && cekDaftar.exists && cekTransaksi.exists)
+                ? 'Terverifikasi di server: ADA (Pasien + Pendaftaran + Transaksi)'
+                : 'Terverifikasi di server: TIDAK ADA';
         debugPrint('[SIMPAN-FIREBASE] $statusVerifikasi');
       } on FirebaseException catch (e) {
         statusVerifikasi =
@@ -287,31 +425,16 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
 
       if (!mounted) return;
 
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Berhasil'),
-          content: Text(
-            'Pasien ${namaController.text.trim()} tersimpan.\n'
-            'Nomor antrean: $nomorAntrean\n'
-            'idPasien: ${pasienRef.id}\n'
-            'idPendaftaran: ${pendaftaranRef.id}\n'
-            'Project tujuan: $projectId\n'
-            'Platform: $platform\n'
-            '$statusVerifikasi',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('OK'),
-            ),
-          ],
-        ),
+      // Langsung notifikasi sukses + balik ke home, tanpa popup OK.
+      final namaTersimpan = namaController.text.trim();
+      _showSuccess(
+        'Pasien $namaTersimpan tersimpan • Antrean $nomorAntrean • '
+        '${_formatRupiah(totalBiaya)}',
       );
 
       if (!mounted) return;
       Navigator.pop(context);
+      return;
     } on FirebaseException catch (e) {
       if (!mounted) return;
       _showFirebaseError(e);
@@ -409,7 +532,7 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                         _buildStepLine(),
                         _buildStepCircle('2', 'Asesmen', isActive: true),
                         _buildStepLine(),
-                        _buildStepCircle('3', 'Cek darah', isActive: false),
+                        _buildStepCircle('3', 'Layanan', isActive: false),
                       ],
                     ),
                     const SizedBox(height: 24),
@@ -514,49 +637,160 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                     const Divider(height: 1, color: Color(0xFFF1F5F9)),
                     const SizedBox(height: 20),
 
-                    // ================= SECTION 3: CEK DARAH =================
-                    _buildSectionHeader('3', 'Cek darah', 'Layanan tambahan, tidak wajib'),
+                    // ================= SECTION 3: LAYANAN (CHECKBOX, MULTI-PILIH) =================
+                    _buildSectionHeader('3', 'Layanan', 'Pilih layanan tambahan, boleh lebih dari satu'),
                     const SizedBox(height: 16),
 
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFAFAFA),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: const Color(0xFFF1F5F9)),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(10),
+                    StreamBuilder<QuerySnapshot>(
+                      stream: FirebaseFirestore.instance
+                          .collection('Layanan')
+                          .snapshots(),
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState ==
+                            ConnectionState.waiting) {
+                          return const Center(
+                            child: Padding(
+                              padding: EdgeInsets.all(16),
+                              child: CircularProgressIndicator(),
+                            ),
+                          );
+                        }
+                        if (snapshot.hasError) {
+                          return Container(
+                            padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFE6F4EA),
-                              borderRadius: BorderRadius.circular(12),
+                              color: const Color(0xFFFEF2F2),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                  color: const Color(0xFFFECACA)),
                             ),
-                            child: const Icon(Icons.show_chart, color: Color(0xFF34A853)),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: const [
-                                Text('Tambahkan cek gula darah',
-                                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                                SizedBox(height: 2),
-                                Text('Biaya layanan Rp15.000',
-                                    style: TextStyle(color: Colors.grey, fontSize: 11)),
-                              ],
+                            child: Text(
+                              'Gagal memuat layanan: ${snapshot.error}',
+                              style: const TextStyle(
+                                  color: Colors.red, fontSize: 12),
                             ),
-                          ),
-                          Switch(
-                            value: isCekGulaDarah,
-                            activeColor: const Color(0xFF007CBA),
-                            onChanged: isReadOnly
-                                ? null
-                                : (val) => setState(() => isCekGulaDarah = val),
-                          )
-                        ],
-                      ),
+                          );
+                        }
+
+                        final docs = snapshot.data?.docs ?? [];
+                        if (docs.isEmpty) {
+                          return Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFAFAFA),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                  color: const Color(0xFFF1F5F9)),
+                            ),
+                            child: const Text(
+                              'Belum ada layanan. Tambahkan dulu di menu Layanan & Biaya.',
+                              style: TextStyle(
+                                  color: Colors.grey, fontSize: 12),
+                            ),
+                          );
+                        }
+
+                        // Total harga dari yang dicentang (untuk info saja,
+                        // yang disimpan ke Pendaftaran tetap array id-nya).
+                        int totalHarga = 0;
+                        for (final d in docs) {
+                          if (selectedLayananIds.contains(d.id)) {
+                            final data =
+                                d.data() as Map<String, dynamic>? ?? {};
+                            totalHarga +=
+                                _parseHarga(data['hargaLayanan']);
+                          }
+                        }
+
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFAFAFA),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                    color: const Color(0xFFF1F5F9)),
+                              ),
+                              child: ListView.separated(
+                                shrinkWrap: true,
+                                physics:
+                                    const NeverScrollableScrollPhysics(),
+                                itemCount: docs.length,
+                                separatorBuilder: (_, __) => const Divider(
+                                  height: 1,
+                                  color: Color(0xFFF1F5F9),
+                                ),
+                                itemBuilder: (context, index) {
+                                  final doc = docs[index];
+                                  final data = doc.data()
+                                          as Map<String, dynamic>? ??
+                                      {};
+                                  final nama =
+                                      (data['namaLayanan'] ?? '-')
+                                          .toString();
+                                  final harga = _parseHarga(
+                                      data['hargaLayanan']);
+                                  final checked = selectedLayananIds
+                                      .contains(doc.id);
+
+                                  return CheckboxListTile(
+                                    value: checked,
+                                    onChanged: isReadOnly
+                                        ? null
+                                        : (val) {
+                                            setState(() {
+                                              if (val == true) {
+                                                selectedLayananIds
+                                                    .add(doc.id);
+                                              } else {
+                                                selectedLayananIds
+                                                    .remove(doc.id);
+                                              }
+                                            });
+                                          },
+                                    controlAffinity:
+                                        ListTileControlAffinity.leading,
+                                    activeColor:
+                                        const Color(0xFF007CBA),
+                                    contentPadding:
+                                        const EdgeInsets.symmetric(
+                                            horizontal: 8),
+                                    title: Text(
+                                      nama,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      _formatRupiah(harga),
+                                      style: const TextStyle(
+                                        color: Color(0xFF007CBA),
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              selectedLayananIds.isEmpty
+                                  ? 'Belum ada layanan dipilih (opsional).'
+                                  : '${selectedLayananIds.length} layanan dipilih • Total ${_formatRupiah(totalHarga)}',
+                              style: TextStyle(
+                                color: selectedLayananIds.isEmpty
+                                    ? Colors.grey
+                                    : const Color(0xFF007CBA),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                     const SizedBox(height: 24),
 
