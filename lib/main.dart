@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:device_preview/device_preview.dart';
-import 'login.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'firebase_options.dart';
+import 'login.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -29,7 +29,6 @@ class PuslingPlusApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'Pusling+',
       locale: DevicePreview.locale(context),
-
       builder: (context, child) {
         return DevicePreview.appBuilder(
           context,
@@ -54,7 +53,6 @@ class PuslingPlusApp extends StatelessWidget {
           ),
         );
       },
-
       theme: ThemeData(
         useMaterial3: true,
         scaffoldBackgroundColor: Colors.white,
