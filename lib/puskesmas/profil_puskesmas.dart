@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import '../login.dart';
 import 'dashboard_puskesmas.dart';
 import 'antrean_puskesmas.dart';
+import 'jadwal_puskesmas.dart';
 
 class ProfilPuskesmasPage extends StatefulWidget {
   const ProfilPuskesmasPage({super.key});
@@ -19,20 +21,116 @@ class _ProfilPuskesmasPageState extends State<ProfilPuskesmasPage> {
   static const Color fieldBg = Color(0xFFF1F5F9);
 
   bool _isEditing = false;
+  bool _isLoading = true;
+  bool _isSaving = false;
 
   final TextEditingController _namaController =
       TextEditingController(text: 'Admin Puskesmas');
   final TextEditingController _emailController =
       TextEditingController(text: 'puskesmas@pusling.id');
   final TextEditingController _teleponController =
-      TextEditingController(text: '0812 3456 7890');
+      TextEditingController(text: '-');
 
   @override
   void initState() {
     super.initState();
-    final currentEmail = FirebaseAuth.instance.currentUser?.email;
-    if (currentEmail != null && currentEmail.isNotEmpty) {
-      _emailController.text = currentEmail;
+    _loadUserProfile();
+  }
+
+  Future<void> _loadUserProfile() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
+
+    if (user.email != null && user.email!.isNotEmpty) {
+      _emailController.text = user.email!;
+    }
+
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('Users')
+          .doc(user.uid)
+          .get();
+
+      if (doc.exists && doc.data() != null) {
+        final data = doc.data()!;
+        final nama = data['nama']?.toString();
+        final email = data['email']?.toString();
+        final telepon = (data['noTelepon'] ??
+                data['telepon'] ??
+                data['no_hp'] ??
+                data['phone'])
+            ?.toString();
+
+        if (nama != null && nama.isNotEmpty) {
+          _namaController.text = nama;
+        }
+        if (email != null && email.isNotEmpty) {
+          _emailController.text = email;
+        }
+        if (telepon != null && telepon.isNotEmpty) {
+          _teleponController.text = telepon;
+        }
+      }
+    } catch (e) {
+      debugPrint('Gagal memuat profil Firestore: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  Future<void> _saveUserProfile() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    final namaBaru = _namaController.text.trim();
+    final teleponBaru = _teleponController.text.trim();
+
+    if (namaBaru.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nama lengkap tidak boleh kosong.')),
+      );
+      return;
+    }
+
+    setState(() => _isSaving = true);
+
+    try {
+      await FirebaseFirestore.instance.collection('Users').doc(user.uid).set(
+        {
+          'nama': namaBaru,
+          'noTelepon': teleponBaru,
+        },
+        SetOptions(merge: true),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _isEditing = false;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Profil berhasil diperbarui ke Firestore.'),
+          backgroundColor: Color(0xFF269B7B),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal menyimpan perubahan: $e'),
+          backgroundColor: const Color(0xFFE11D48),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
     }
   }
 
@@ -49,260 +147,278 @@ class _ProfilPuskesmasPageState extends State<ProfilPuskesmasPage> {
     return Scaffold(
       backgroundColor: const Color(0xFFF7F9FC),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-          child: Column(
-            children: [
-              // AVATAR BULAT GRADASI DI TENGAH
-              Container(
-                width: 84,
-                height: 84,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF1686D2), Color(0xFF12989C)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  border: Border.all(color: Colors.white, width: 4),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF1686D2).withOpacity(0.18),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  'PK',
-                  style: GoogleFonts.inter(
-                    color: Colors.white,
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // NAMA & ROLE
-              Text(
-                _namaController.text,
-                style: GoogleFonts.inter(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w600,
-                  color: darkText,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Puskesmas',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: mutedText,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // BADGE AKUN TERVERIFIKASI
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE4F7EF),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+        child: _isLoading
+            ? const Center(
+                child: CircularProgressIndicator(color: primaryBlue),
+              )
+            : SingleChildScrollView(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+                child: Column(
                   children: [
-                    const Icon(
-                      Icons.check_rounded,
-                      color: Color(0xFF269B7B),
-                      size: 16,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Akun terverifikasi',
-                      style: GoogleFonts.inter(
-                        color: const Color(0xFF269B7B),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                    // AVATAR BULAT GRADASI DI TENGAH
+                    Container(
+                      width: 84,
+                      height: 84,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFF1686D2), Color(0xFF12989C)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        border: Border.all(color: Colors.white, width: 4),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF1686D2).withOpacity(0.18),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        'PK',
+                        style: GoogleFonts.inter(
+                          color: Colors.white,
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
+                    const SizedBox(height: 14),
 
-              // KARTU INFORMASI PRIBADI
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(24),
-                  boxShadow: [
-                    BoxShadow(
-                      color: darkText.withOpacity(0.03),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
+                    // NAMA & ROLE
+                    Text(
+                      _namaController.text,
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.inter(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w600,
+                        color: darkText,
+                      ),
                     ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Informasi pribadi',
-                              style: GoogleFonts.inter(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: darkText,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Data identitas dan kontak',
-                              style: GoogleFonts.inter(
-                                fontSize: 12,
-                                color: mutedText,
-                              ),
-                            ),
-                          ],
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            setState(() {
-                              _isEditing = !_isEditing;
-                            });
-                            if (!_isEditing) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Perubahan profil disimpan.'),
-                                ),
-                              );
-                            }
-                          },
-                          child: Text(
-                            _isEditing ? 'Simpan' : 'Edit',
+                    const SizedBox(height: 4),
+                    Text(
+                      'Puskesmas',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        color: mutedText,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // BADGE AKUN TERVERIFIKASI
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE4F7EF),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.check_rounded,
+                            color: Color(0xFF269B7B),
+                            size: 16,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Akun terverifikasi',
                             style: GoogleFonts.inter(
-                              color: primaryBlue,
-                              fontSize: 13,
+                              color: const Color(0xFF269B7B),
+                              fontSize: 12,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 24),
 
-                    _buildInputSection(
-                      label: 'Nama lengkap',
-                      icon: Icons.person_outline_rounded,
-                      controller: _namaController,
-                      enabled: _isEditing,
-                    ),
-                    const SizedBox(height: 14),
+                    // KARTU INFORMASI PRIBADI
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(24),
+                        boxShadow: [
+                          BoxShadow(
+                            color: darkText.withOpacity(0.03),
+                            blurRadius: 16,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Informasi pribadi',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: darkText,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Data identitas dan kontak',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: mutedText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              TextButton(
+                                onPressed: _isSaving
+                                    ? null
+                                    : () {
+                                        if (_isEditing) {
+                                          _saveUserProfile();
+                                        } else {
+                                          setState(() {
+                                            _isEditing = true;
+                                          });
+                                        }
+                                      },
+                                child: _isSaving
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: primaryBlue,
+                                        ),
+                                      )
+                                    : Text(
+                                        _isEditing ? 'Simpan' : 'Edit',
+                                        style: GoogleFonts.inter(
+                                          color: primaryBlue,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
 
-                    _buildInputSection(
-                      label: 'Email',
-                      icon: Icons.mail_outline_rounded,
-                      controller: _emailController,
-                      enabled: false,
-                    ),
-                    const SizedBox(height: 14),
+                          _buildInputSection(
+                            label: 'Nama lengkap',
+                            icon: Icons.person_outline_rounded,
+                            controller: _namaController,
+                            enabled: _isEditing,
+                          ),
+                          const SizedBox(height: 14),
 
-                    _buildInputSection(
-                      label: 'Nomor telepon',
-                      icon: Icons.monitor_heart_outlined,
-                      controller: _teleponController,
-                      enabled: _isEditing,
+                          _buildInputSection(
+                            label: 'Email',
+                            icon: Icons.mail_outline_rounded,
+                            controller: _emailController,
+                            enabled: false,
+                          ),
+                          const SizedBox(height: 14),
+
+                          _buildInputSection(
+                            label: 'Nomor telepon',
+                            icon: Icons.monitor_heart_outlined,
+                            controller: _teleponController,
+                            enabled: _isEditing,
+                            keyboardType: TextInputType.phone,
+                          ),
+                        ],
+                      ),
                     ),
+                    const SizedBox(height: 18),
+
+                    // KARTU MENU PENGATURAN & KELUAR AKUN
+                    Container(
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(24),
+                        boxShadow: [
+                          BoxShadow(
+                            color: darkText.withOpacity(0.03),
+                            blurRadius: 16,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        children: [
+                          _buildMenuTile(
+                            icon: Icons.lock_outline_rounded,
+                            iconColor: primaryBlue,
+                            iconBg: const Color(0xFFEAF4FF),
+                            title: 'Keamanan akun',
+                            subtitle: 'Kata sandi dan akses',
+                            onTap: () {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content:
+                                      Text('Pengaturan kata sandi & akses.'),
+                                ),
+                              );
+                            },
+                          ),
+                          const Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: Color(0xFFF1F5F9),
+                            indent: 20,
+                            endIndent: 20,
+                          ),
+                          _buildMenuTile(
+                            icon: Icons.favorite_border_rounded,
+                            iconColor: primaryBlue,
+                            iconBg: const Color(0xFFEAF4FF),
+                            title: 'Pusat bantuan',
+                            subtitle: 'Panduan dan kontak admin',
+                            onTap: () {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                      'Menghubungi pusat bantuan Pusling+.'),
+                                ),
+                              );
+                            },
+                          ),
+                          const Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: Color(0xFFF1F5F9),
+                            indent: 20,
+                            endIndent: 20,
+                          ),
+                          _buildMenuTile(
+                            icon: Icons.lock_outline_rounded,
+                            iconColor: const Color(0xFFE11D48),
+                            iconBg: const Color(0xFFFFEEF2),
+                            title: 'Keluar akun',
+                            titleColor: const Color(0xFFE11D48),
+                            subtitle: 'Akhiri sesi di perangkat ini',
+                            onTap: () => _showLogoutDialog(context),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 24),
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
-
-              // KARTU MENU PENGATURAN & KELUAR AKUN
-              Container(
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(24),
-                  boxShadow: [
-                    BoxShadow(
-                      color: darkText.withOpacity(0.03),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  children: [
-                    _buildMenuTile(
-                      icon: Icons.lock_outline_rounded,
-                      iconColor: primaryBlue,
-                      iconBg: const Color(0xFFEAF4FF),
-                      title: 'Keamanan akun',
-                      subtitle: 'Kata sandi dan akses',
-                      onTap: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Pengaturan kata sandi & akses.'),
-                          ),
-                        );
-                      },
-                    ),
-                    const Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: Color(0xFFF1F5F9),
-                      indent: 20,
-                      endIndent: 20,
-                    ),
-                    _buildMenuTile(
-                      icon: Icons.favorite_border_rounded,
-                      iconColor: primaryBlue,
-                      iconBg: const Color(0xFFEAF4FF),
-                      title: 'Pusat bantuan',
-                      subtitle: 'Panduan dan kontak admin',
-                      onTap: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Menghubungi pusat bantuan Pusling+.'),
-                          ),
-                        );
-                      },
-                    ),
-                    const Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: Color(0xFFF1F5F9),
-                      indent: 20,
-                      endIndent: 20,
-                    ),
-                    _buildMenuTile(
-                      icon: Icons.lock_outline_rounded,
-                      iconColor: const Color(0xFFE11D48),
-                      iconBg: const Color(0xFFFFEEF2),
-                      title: 'Keluar akun',
-                      titleColor: const Color(0xFFE11D48),
-                      subtitle: 'Akhiri sesi di perangkat ini',
-                      onTap: () => _showLogoutDialog(context),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-            ],
-          ),
-        ),
       ),
       bottomNavigationBar: _buildBottomNavigation(context),
     );
@@ -313,6 +429,7 @@ class _ProfilPuskesmasPageState extends State<ProfilPuskesmasPage> {
     required IconData icon,
     required TextEditingController controller,
     required bool enabled,
+    TextInputType? keyboardType,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -337,6 +454,7 @@ class _ProfilPuskesmasPageState extends State<ProfilPuskesmasPage> {
           child: TextField(
             controller: controller,
             enabled: enabled,
+            keyboardType: keyboardType,
             onChanged: (_) => setState(() {}),
             style: GoogleFonts.inter(
               fontSize: 13,
@@ -533,9 +651,10 @@ class _ProfilPuskesmasPageState extends State<ProfilPuskesmasPage> {
                 label: 'Jadwal',
                 isActive: false,
                 onTap: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Halaman Jadwal Puskesmas.'),
+                  Navigator.pushReplacement(
+                   context,
+                    MaterialPageRoute(
+                      builder: (context) => const JadwalPuskesmasPage(),
                     ),
                   );
                 },

@@ -1,32 +1,535 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import '../login.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'antrean_puskesmas.dart';
+import 'jadwal_puskesmas.dart';
 import 'profil_puskesmas.dart';
 
-class DashboardPuskesmas extends StatelessWidget {
+class DashboardPuskesmas extends StatefulWidget {
   const DashboardPuskesmas({super.key});
 
+  @override
+  State<DashboardPuskesmas> createState() => _DashboardPuskesmasState();
+}
+
+class _DashboardPuskesmasState extends State<DashboardPuskesmas> {
   static const Color primaryBlue = Color(0xFF1686D2);
-  static const Color darkText = Color(0xFF243447);
+  static const Color darkText = Color(0xFF1E293B);
   static const Color mutedText = Color(0xFF7B8794);
-  static const Color lightBlue = Color(0xFFEAF4FF);
+  static const Color tealGreen = Color(0xFF269B7B);
+
+  String _namaPuskesmas = 'Puskesmas Sukamaju';
+
+  static const List<String> _namaHari = [
+    'Senin',
+    'Selasa',
+    'Rabu',
+    'Kamis',
+    'Jumat',
+    'Sabtu',
+    'Minggu',
+  ];
+
+  static const List<String> _namaBulan = [
+    'Januari',
+    'Februari',
+    'Maret',
+    'April',
+    'Mei',
+    'Juni',
+    'Juli',
+    'Agustus',
+    'September',
+    'Oktober',
+    'November',
+    'Desember',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadNamaPuskesmas();
+  }
+
+  Future<void> _loadNamaPuskesmas() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('Users')
+          .doc(user.uid)
+          .get();
+
+      if (doc.exists && doc.data() != null) {
+        final nama = doc.data()!['nama']?.toString();
+        if (nama != null && nama.isNotEmpty && mounted) {
+          setState(() {
+            _namaPuskesmas = nama;
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('Gagal memuat nama user: $e');
+    }
+  }
+
+  String _formatTanggalHariIni() {
+    final now = DateTime.now();
+    final hari = _namaHari[now.weekday - 1];
+    final bulan = _namaBulan[now.month - 1];
+    return '$hari, ${now.day} $bulan ${now.year}';
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFF7F9FC),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        automaticallyImplyLeading: false,
-        titleSpacing: 20,
-        title: Row(
+      body: SafeArea(
+        child: StreamBuilder<QuerySnapshot>(
+          stream: FirebaseFirestore.instance.collection('Pasien').snapshots(),
+          builder: (context, pasienSnapshot) {
+            final pasienDocs = pasienSnapshot.data?.docs ?? [];
+            final int totalPasien = pasienDocs.length;
+
+            int sudahDilayani = 0;
+            int menunggu = 0;
+            int diperiksa = 0;
+
+            for (final doc in pasienDocs) {
+              final data = doc.data() as Map<String, dynamic>? ?? {};
+              final status = (data['status'] ?? '').toString();
+              if (status == 'Selesai') {
+                sudahDilayani++;
+              } else if (status == 'Diperiksa') {
+                diperiksa++;
+              } else if (status == 'Menunggu') {
+                menunggu++;
+              }
+            }
+
+            final double progress =
+                totalPasien > 0 ? (sudahDilayani / totalPasien).clamp(0.0, 1.0) : 0.0;
+
+            return StreamBuilder<QuerySnapshot>(
+              stream: FirebaseFirestore.instance
+                  .collection('jadwal_pusling')
+                  .orderBy('tanggal', descending: false)
+                  .snapshots(),
+              builder: (context, jadwalSnapshot) {
+                final jadwalDocs = jadwalSnapshot.data?.docs ?? [];
+                final int totalTitik = jadwalDocs.length;
+
+                String judulOperasional = 'Pusling Wilayah Sukamaju';
+                String waktuOperasional = '08.00 – 13.00 WIB';
+
+                if (jadwalDocs.isNotEmpty) {
+                  final firstData =
+                      jadwalDocs.first.data() as Map<String, dynamic>? ?? {};
+                  final wilayah = (firstData['wilayah'] ?? '').toString();
+                  final waktu = (firstData['waktu'] ?? '').toString();
+                  if (wilayah.isNotEmpty) judulOperasional = wilayah;
+                  if (waktu.isNotEmpty) waktuOperasional = waktu;
+                }
+
+                return SingleChildScrollView(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // TOP BAR
+                      _buildTopBar(),
+                      const SizedBox(height: 22),
+
+                      // TANGGAL & NAMA PUSKESMAS
+                      Text(
+                        _formatTanggalHariIni(),
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: mutedText,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _namaPuskesmas,
+                        style: GoogleFonts.inter(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: darkText,
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+
+                      // BADGE PUSKESMAS + SUBTITLE
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEAF4FF),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'PUSKESMAS',
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.6,
+                                color: primaryBlue,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            'Koordinator Layanan Pusling',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: primaryBlue,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 20),
+
+                      // HERO BANNER CARD (OPERASIONAL HARI INI)
+                      InkWell(
+                        onTap: () {
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => const JadwalPuskesmasPage(),
+                            ),
+                          );
+                        },
+                        borderRadius: BorderRadius.circular(24),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(20),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(24),
+                            gradient: const LinearGradient(
+                              colors: [
+                                Color(0xFF0E74BC),
+                                Color(0xFF0E88B5),
+                                Color(0xFF13989E),
+                              ],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: const Color(0xFF0E74BC).withOpacity(0.22),
+                                blurRadius: 18,
+                                offset: const Offset(0, 8),
+                              ),
+                            ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Container(
+                                        width: 8,
+                                        height: 8,
+                                        decoration: const BoxDecoration(
+                                          color: Color(0xFF5EEAD4),
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'OPERASIONAL PUSKESMAS HARI INI',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.6,
+                                          color: Colors.white.withOpacity(0.9),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  Row(
+                                    children: [
+                                      Text(
+                                        'Detail',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      const Icon(
+                                        Icons.chevron_right_rounded,
+                                        color: Colors.white,
+                                        size: 18,
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              Text(
+                                judulOperasional,
+                                style: GoogleFonts.inter(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.access_time_rounded,
+                                    size: 14,
+                                    color: Colors.white.withOpacity(0.88),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    waktuOperasional,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: Colors.white.withOpacity(0.92),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Icon(
+                                    Icons.location_on_outlined,
+                                    size: 14,
+                                    color: Colors.white.withOpacity(0.88),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '$totalTitik Titik Layanan',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: Colors.white.withOpacity(0.92),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 18),
+
+                              // PROGRESS BAR CAPAIAN PELAYANAN
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: LinearProgressIndicator(
+                                  value: progress,
+                                  minHeight: 6,
+                                  backgroundColor:
+                                      Colors.white.withOpacity(0.22),
+                                  valueColor:
+                                      const AlwaysStoppedAnimation<Color>(
+                                    Color(0xFF5EEAD4),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    'Capaian pelayanan harian',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 11,
+                                      color: Colors.white.withOpacity(0.85),
+                                    ),
+                                  ),
+                                  Text(
+                                    '$sudahDilayani dari $totalPasien pasien',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+
+                      // SECTION RINGKASAN HARI INI + BADGE LIVE
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Ringkasan hari ini',
+                                style: GoogleFonts.inter(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: darkText,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Monitoring seluruh layanan Pusling',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  color: mutedText,
+                                ),
+                              ),
+                            ],
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFE4F7EF),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              'LIVE',
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: tealGreen,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+
+                      // 3 KARTU STATISTIK REAL-TIME
+                      Row(
+                        children: [
+                          _buildStatBox(
+                            value: totalTitik.toString().padLeft(2, '0'),
+                            label: 'Titik Pusling',
+                            valueColor: primaryBlue,
+                          ),
+                          const SizedBox(width: 10),
+                          _buildStatBox(
+                            value: '$totalPasien',
+                            label: 'Total pasien',
+                            valueColor: const Color(0xFFF59E0B),
+                          ),
+                          const SizedBox(width: 10),
+                          _buildStatBox(
+                            value: '$sudahDilayani',
+                            label: 'Sudah dilayani',
+                            valueColor: tealGreen,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 24),
+
+                      // AKSES CEPAT
+                      Text(
+                        'Akses cepat',
+                        style: GoogleFonts.inter(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: darkText,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Kelola operasional Puskesmas',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: mutedText,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      _buildQuickAccessTile(
+                        icon: Icons.people_outline_rounded,
+                        iconColor: primaryBlue,
+                        iconBg: const Color(0xFFEAF4FF),
+                        title: 'Antrean Pasien',
+                        subtitle:
+                            '$menunggu menunggu • $diperiksa sedang diperiksa',
+                        onTap: () {
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  const AntreanPuskesmasPage(),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      _buildQuickAccessTile(
+                        icon: Icons.calendar_month_outlined,
+                        iconColor: tealGreen,
+                        iconBg: const Color(0xFFE4F7EF),
+                        title: 'Jadwal Kegiatan Pusling',
+                        subtitle: '$totalTitik agenda terdaftar di Firestore',
+                        onTap: () {
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  const JadwalPuskesmasPage(),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      _buildQuickAccessTile(
+                        icon: Icons.person_outline_rounded,
+                        iconColor: const Color(0xFF6366F1),
+                        iconBg: const Color(0xFFEEF2FF),
+                        title: 'Profil & Akun Puskesmas',
+                        subtitle: 'Kelola data identitas dan sesi akun',
+                        onTap: () {
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) =>
+                                  const ProfilPuskesmasPage(),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 20),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      ),
+      bottomNavigationBar: _buildBottomNavigation(context),
+    );
+  }
+
+  Widget _buildTopBar() {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Row(
           children: [
             const Icon(
               Icons.favorite_border_rounded,
               color: primaryBlue,
-              size: 26,
+              size: 24,
             ),
             const SizedBox(width: 8),
             RichText(
@@ -35,17 +538,17 @@ class DashboardPuskesmas extends StatelessWidget {
                   TextSpan(
                     text: 'Pusling',
                     style: GoogleFonts.inter(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
                       color: primaryBlue,
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
                     ),
                   ),
                   TextSpan(
                     text: '+',
                     style: GoogleFonts.inter(
-                      color: const Color(0xFF57E1C4),
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
+                      color: tealGreen,
                     ),
                   ),
                 ],
@@ -53,25 +556,28 @@ class DashboardPuskesmas extends StatelessWidget {
             ),
           ],
         ),
-        actions: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: const Color(0xFFF0F4F8),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Stack(
-              alignment: Alignment.center,
+        Row(
+          children: [
+            Stack(
+              clipBehavior: Clip.none,
               children: [
-                const Icon(
-                  Icons.notifications_none_rounded,
-                  color: Color(0xFF334155),
-                  size: 22,
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: const Icon(
+                    Icons.notifications_none_rounded,
+                    color: darkText,
+                    size: 21,
+                  ),
                 ),
                 Positioned(
-                  top: 10,
-                  right: 11,
+                  right: 9,
+                  top: 9,
                   child: Container(
                     width: 7,
                     height: 7,
@@ -83,563 +589,83 @@ class DashboardPuskesmas extends StatelessWidget {
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: 10),
-          Padding(
-            padding: const EdgeInsets.only(right: 20),
-            child: InkWell(
+            const SizedBox(width: 10),
+            InkWell(
               onTap: () {
-                Navigator.pushAndRemoveUntil(
+                Navigator.pushReplacement(
                   context,
-                  MaterialPageRoute(builder: (context) => const LoginPage()),
-                  (route) => false,
+                  MaterialPageRoute(
+                    builder: (context) => const ProfilPuskesmasPage(),
+                  ),
                 );
               },
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(13),
               child: Container(
                 width: 40,
                 height: 40,
-                alignment: Alignment.center,
                 decoration: BoxDecoration(
                   gradient: const LinearGradient(
-                    colors: [primaryBlue, Color(0xFF0D91B9)],
+                    colors: [Color(0xFF1686D2), Color(0xFF12989C)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
                   ),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(13),
                 ),
+                alignment: Alignment.center,
                 child: Text(
                   'PK',
                   style: GoogleFonts.inter(
                     color: Colors.white,
-                    fontSize: 13,
+                    fontSize: 12,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
             ),
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Minggu, 13 Desember 2026',
-                style: GoogleFonts.inter(
-                  color: Colors.grey,
-                  fontSize: 13,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Puskesmas Sukamaju',
-                style: GoogleFonts.inter(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: darkText,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: lightBlue,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      'PUSKESMAS',
-                      style: GoogleFonts.inter(
-                        color: primaryBlue,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.6,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Koordinator Layanan Pusling',
-                    style: GoogleFonts.inter(
-                      color: primaryBlue,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 24),
-              _buildTodayCard(context),
-              const SizedBox(height: 24),
-              _buildSectionTitle(
-                'Ringkasan hari ini',
-                'Monitoring seluruh layanan Pusling',
-                trailing: _buildLiveBadge(),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildStatCard(
-                      '03',
-                      'Titik Pusling',
-                      Colors.blue,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _buildStatCard(
-                      '68',
-                      'Total pasien',
-                      Colors.orange,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _buildStatCard(
-                      '52',
-                      'Sudah dilayani',
-                      Colors.teal,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 28),
-              _buildSectionTitle(
-                'Akses cepat',
-                'Kelola operasional Puskesmas',
-                trailing: const SizedBox.shrink(),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildQuickMenu(
-                      icon: Icons.calendar_month_outlined,
-                      title: 'Jadwal Pusling',
-                      color: const Color(0xFF3994E8),
-                      backgroundColor: const Color(0xFFEAF4FF),
-                      onTap: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Membuka kelola Jadwal Pusling...'),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _buildQuickMenu(
-                      icon: Icons.medical_services_outlined,
-                      title: 'Tim & Petugas',
-                      color: const Color(0xFF36B49A),
-                      backgroundColor: const Color(0xFFE6F8F2),
-                      onTap: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Halaman Data Petugas & Dokter.'),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildQuickMenu(
-                      icon: Icons.bar_chart_rounded,
-                      title: 'Laporan Layanan',
-                      color: const Color(0xFFE47791),
-                      backgroundColor: const Color(0xFFFFEEF2),
-                      onTap: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Membuka Laporan Bulanan Puskesmas.'),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _buildQuickMenu(
-                      icon: Icons.groups_outlined,
-                      title: 'Pantau Antrean',
-                      color: const Color(0xFFD99424),
-                      backgroundColor: const Color(0xFFFFF3D9),
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const AntreanPuskesmasPage(),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 28),
-              _buildSectionTitle(
-                'Lokasi Pusling aktif',
-                'Status pelayanan per wilayah RW',
-                trailing: TextButton(
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const AntreanPuskesmasPage(),
-                      ),
-                    );
-                  },
-                  child: const Text('Lihat semua'),
-                ),
-              ),
-              const SizedBox(height: 16),
-              _buildLocationCard(
-                context,
-                kodeLokasi: 'POS-01',
-                namaLokasi: 'Balai RW 04 Sukamaju',
-                detailPetugas: 'dr. Raka Pratama • Sari (Apoteker)',
-                kuota: '16/24 pasien',
-                status: 'Berlangsung',
-                statusColor: const Color(0xFF269B7B),
-                statusBackground: const Color(0xFFE4F7EF),
-              ),
-              const SizedBox(height: 12),
-              _buildLocationCard(
-                context,
-                kodeLokasi: 'POS-02',
-                namaLokasi: 'Posyandu Melati RW 07',
-                detailPetugas: 'dr. Nadia Putri • Petugas Lapangan',
-                kuota: '22/24 pasien',
-                status: 'Berlangsung',
-                statusColor: const Color(0xFF269B7B),
-                statusBackground: const Color(0xFFE4F7EF),
-              ),
-              const SizedBox(height: 12),
-              _buildLocationCard(
-                context,
-                kodeLokasi: 'POS-03',
-                namaLokasi: 'Aula Kelurahan Cihaur',
-                detailPetugas: 'dr. Hendra Wijaya • Tim B',
-                kuota: '14/20 pasien',
-                status: 'Persiapan',
-                statusColor: const Color(0xFFD99424),
-                statusBackground: const Color(0xFFFFF3D9),
-              ),
-              const SizedBox(height: 24),
-            ],
-          ),
-        ),
-      ),
-      bottomNavigationBar: _buildBottomNavigation(context),
-    );
-  }
-
-  Widget _buildTodayCard(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [
-            Color(0xFF176EB0),
-            Color(0xFF128B9E),
           ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(28),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF176EB0).withOpacity(0.16),
-            blurRadius: 22,
-            offset: const Offset(0, 12),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 10,
-                height: 10,
-                decoration: const BoxDecoration(
-                  color: Color(0xFF7CE6D1),
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'OPERASIONAL PUSKESMAS HARI INI',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-              const Text(
-                'Detail',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                ),
-              ),
-              const SizedBox(width: 4),
-              const Icon(
-                Icons.chevron_right,
-                color: Colors.white,
-                size: 20,
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          const Text(
-            'Pusling Wilayah Sukamaju',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 16),
-          const Wrap(
-            spacing: 18,
-            runSpacing: 10,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.access_time,
-                    color: Colors.white70,
-                    size: 20,
-                  ),
-                  SizedBox(width: 6),
-                  Text(
-                    '08.00 – 13.00 WIB',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.location_on_outlined,
-                    color: Colors.white70,
-                    size: 20,
-                  ),
-                  SizedBox(width: 6),
-                  Text(
-                    '3 Titik Layanan',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: const LinearProgressIndicator(
-              value: 52 / 68,
-              minHeight: 6,
-              backgroundColor: Color(0x6657C7D0),
-              valueColor: AlwaysStoppedAnimation<Color>(
-                Color(0xFF78E4D0),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Capaian pelayanan harian',
-                  style: TextStyle(
-                    color: Colors.white70,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-              Text(
-                '52 dari 68 pasien',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSectionTitle(
-    String title,
-    String subtitle, {
-    required Widget trailing,
-  }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: GoogleFonts.inter(
-                  fontSize: 19,
-                  color: darkText,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  color: mutedText,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: trailing,
         ),
       ],
     );
   }
 
-  Widget _buildLiveBadge() {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: 6,
-      ),
-      decoration: BoxDecoration(
-        color: const Color(0xFFE7F7F1),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        'LIVE',
-        style: GoogleFonts.inter(
-          color: const Color(0xFF319A8D),
-          fontSize: 11,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStatCard(
-    String number,
-    String label,
-    Color color,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            number,
-            style: GoogleFonts.inter(
-              fontSize: 22,
-              color: color,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 11,
-              color: mutedText,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildQuickMenu({
-    required IconData icon,
-    required String title,
-    required Color color,
-    required Color backgroundColor,
-    VoidCallback? onTap,
+  Widget _buildStatBox({
+    required String value,
+    required String label,
+    required Color valueColor,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
+    return Expanded(
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(18),
+          boxShadow: [
+            BoxShadow(
+              color: darkText.withOpacity(0.03),
+              blurRadius: 14,
+              offset: const Offset(0, 4),
+            ),
+          ],
         ),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: backgroundColor,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(
-                icon,
-                color: color,
-                size: 22,
+            Text(
+              value,
+              style: GoogleFonts.inter(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                color: valueColor,
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                title,
-                style: GoogleFonts.inter(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: darkText,
-                ),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 11,
+                color: mutedText,
+                fontWeight: FontWeight.w500,
               ),
-            ),
-            const Icon(
-              Icons.chevron_right,
-              color: mutedText,
-              size: 18,
             ),
           ],
         ),
@@ -647,102 +673,69 @@ class DashboardPuskesmas extends StatelessWidget {
     );
   }
 
-  Widget _buildLocationCard(
-    BuildContext context, {
-    required String kodeLokasi,
-    required String namaLokasi,
-    required String detailPetugas,
-    required String kuota,
-    required String status,
-    required Color statusColor,
-    required Color statusBackground,
+  Widget _buildQuickAccessTile({
+    required IconData icon,
+    required Color iconColor,
+    required Color iconBg,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
   }) {
     return InkWell(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (context) => const AntreanPuskesmasPage(),
-          ),
-        );
-      },
+      onTap: onTap,
       borderRadius: BorderRadius.circular(18),
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(18),
+          boxShadow: [
+            BoxShadow(
+              color: darkText.withOpacity(0.03),
+              blurRadius: 12,
+              offset: const Offset(0, 3),
+            ),
+          ],
         ),
         child: Row(
           children: [
             Container(
-              width: 52,
-              height: 48,
-              alignment: Alignment.center,
+              width: 44,
+              height: 44,
               decoration: BoxDecoration(
-                color: lightBlue,
+                color: iconBg,
                 borderRadius: BorderRadius.circular(14),
               ),
-              child: Text(
-                kodeLokasi,
-                style: GoogleFonts.inter(
-                  color: primaryBlue,
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
+              child: Icon(icon, color: iconColor, size: 22),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    namaLokasi,
+                    title,
                     style: GoogleFonts.inter(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
                       color: darkText,
                     ),
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 2),
                   Text(
-                    detailPetugas,
+                    subtitle,
                     style: GoogleFonts.inter(
                       fontSize: 11,
                       color: mutedText,
                     ),
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    kuota,
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: primaryBlue,
-                    ),
-                  ),
                 ],
               ),
             ),
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 6,
-              ),
-              decoration: BoxDecoration(
-                color: statusBackground,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Text(
-                status,
-                style: GoogleFonts.inter(
-                  fontSize: 10,
-                  color: statusColor,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: Color(0xFF94A3B8),
+              size: 20,
             ),
           ],
         ),
@@ -765,10 +758,7 @@ class DashboardPuskesmas extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 10,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
             children: [
               _buildNavItem(
@@ -778,7 +768,7 @@ class DashboardPuskesmas extends StatelessWidget {
                 onTap: () {},
               ),
               _buildNavItem(
-                icon: Icons.people_alt_outlined,
+                icon: Icons.people_outline_rounded,
                 label: 'Antrean',
                 isActive: false,
                 onTap: () {
@@ -795,9 +785,10 @@ class DashboardPuskesmas extends StatelessWidget {
                 label: 'Jadwal',
                 isActive: false,
                 onTap: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Halaman Jadwal Puskesmas.'),
+                  Navigator.pushReplacement(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const JadwalPuskesmasPage(),
                     ),
                   );
                 },
@@ -808,9 +799,9 @@ class DashboardPuskesmas extends StatelessWidget {
                 isActive: false,
                 onTap: () {
                   Navigator.pushReplacement(
-                   context,
-                      MaterialPageRoute(
-                    builder: (context) => const ProfilPuskesmasPage(),
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const ProfilPuskesmasPage(),
                     ),
                   );
                 },
