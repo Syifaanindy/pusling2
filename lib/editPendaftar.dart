@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 /// Halaman edit dengan form yang SAMA PERSIS field-nya seperti
 /// `lib/pendaftaran.dart` (RegistrasiScreen):
 /// Section 1 Data pasien: NIK, Nama, Usia, Pembayaran, Kategori.
 /// Section 2 Asesmen awal: BB, TB, Tekanan darah, Catatan awal.
-/// Section 3 Cek darah: switch cek gula darah.
+/// Section 3 Layanan: checkbox multi-pilih dari koleksi Layanan
+/// (disimpan ke Pendaftaran.idPelayanan sebagai array + Transaksi dihitung ulang).
 ///
 /// Dibuka dari tombol "Edit Data" di antrean. Saat dibuka, data lama
 /// (Pasien + AsesmenAwal) dimuat dulu lalu bisa diubah dan disimpan
@@ -36,12 +38,15 @@ class _EditPasienPageState extends State<EditPasienPage> {
 
   String selectedPembayaran = 'BPJS';
   String selectedKategori = 'Dewasa';
-  bool isCekGulaDarah = false;
+
+  // Tahap 3: sama seperti pendaftaran — array id dokumen Layanan.
+  Set<String> selectedLayananIds = {};
 
   bool _loading = true;
   bool _isSaving = false;
   String? _pendaftaranDocId;
   String? _asesmenDocId;
+  String? _transaksiDocId;
   String _statusPasien = 'Menunggu';
 
   static const _daftarPembayaran = ['BPJS', 'Mandiri', 'Asuransi'];
@@ -70,6 +75,28 @@ class _EditPasienPageState extends State<EditPasienPage> {
     return double.tryParse(text.trim().replaceAll(',', '.'));
   }
 
+  int _parseHarga(dynamic value) {
+    if (value is int) return value;
+    if (value is double) return value.toInt();
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value) ?? 0;
+    return 0;
+  }
+
+  String _formatRupiah(num harga) {
+    String angka = harga.toInt().toString();
+    String hasil = '';
+    int hitung = 0;
+    for (int i = angka.length - 1; i >= 0; i--) {
+      hasil = angka[i] + hasil;
+      hitung++;
+      if (hitung % 3 == 0 && i != 0) {
+        hasil = '.$hasil';
+      }
+    }
+    return 'Rp$hasil';
+  }
+
   Future<void> _muatData() async {
     try {
       final db = FirebaseFirestore.instance;
@@ -79,16 +106,18 @@ class _EditPasienPageState extends State<EditPasienPage> {
           await db.collection('Pasien').doc(widget.pasienDocId).get();
       final pasien = pasienDoc.data() ?? {};
 
-      // 2. Pendaftaran terkait (opsional, untuk relasi).
+      // 2. Pendaftaran terkait (opsional, untuk relasi + layanan).
       String? pendaftaranId;
+      List<String> layananTerpilih = [];
       try {
         final daftar = await db
             .collection('Pendaftaran')
             .where('idPasien', isEqualTo: widget.pasienDocId)
             .limit(1)
             .get();
+        QueryDocumentSnapshot? daftarDoc;
         if (daftar.docs.isNotEmpty) {
-          pendaftaranId = daftar.docs.first.id;
+          daftarDoc = daftar.docs.first;
         } else {
           // Fallback: idPasien kadang disimpan sebagai idPasien field,
           // kadang docId == idPasien. Coba cari by idPasien field juga.
@@ -99,7 +128,31 @@ class _EditPasienPageState extends State<EditPasienPage> {
               .limit(1)
               .get();
           if (byField.docs.isNotEmpty) {
-            pendaftaranId = byField.docs.first.id;
+            daftarDoc = byField.docs.first;
+          }
+        }
+        if (daftarDoc != null) {
+          pendaftaranId = daftarDoc.id;
+          final rawLayanan =
+              (daftarDoc.data() as Map<String, dynamic>?)?['idPelayanan'];
+          if (rawLayanan is List) {
+            layananTerpilih =
+                rawLayanan.map((e) => e.toString()).toList();
+          }
+        }
+      } catch (_) {}
+
+      // 2b. Transaksi terkait (opsional, untuk update totalBiaya nanti).
+      String? transaksiId;
+      try {
+        if (pendaftaranId != null) {
+          final trx = await db
+              .collection('Transaksi')
+              .where('idPendaftaran', isEqualTo: pendaftaranId)
+              .limit(1)
+              .get();
+          if (trx.docs.isNotEmpty) {
+            transaksiId = trx.docs.first.id;
           }
         }
       } catch (_) {}
@@ -152,6 +205,8 @@ class _EditPasienPageState extends State<EditPasienPage> {
         _statusPasien = (pasien['status'] ?? 'Menunggu').toString();
         _pendaftaranDocId = pendaftaranId;
         _asesmenDocId = asesmenId;
+        _transaksiDocId = transaksiId;
+        selectedLayananIds = layananTerpilih.toSet();
 
         if (asesmen != null) {
           bbController.text = (asesmen['bb'] ?? '').toString();
@@ -165,7 +220,6 @@ class _EditPasienPageState extends State<EditPasienPage> {
             sistolikController.text = td;
           }
           catatanController.text = (asesmen['catatanAwal'] ?? '').toString();
-          isCekGulaDarah = (asesmen['cekGulaDarah'] as bool?) ?? false;
         }
         _loading = false;
       });
@@ -225,10 +279,21 @@ class _EditPasienPageState extends State<EditPasienPage> {
     setState(() => _isSaving = true);
     try {
       final db = FirebaseFirestore.instance;
+      final idUserLogin = FirebaseAuth.instance.currentUser?.uid;
       final batch = db.batch();
 
       final sistolik = int.parse(sistolikController.text.trim());
       final diastolik = int.parse(diastolikController.text.trim());
+
+      // totalBiaya dihitung ulang dari server sesuai layanan yang dicentang.
+      int totalBiaya = 0;
+      for (final id in selectedLayananIds) {
+        final snap = await db.collection('Layanan').doc(id).get();
+        final data = snap.data();
+        if (data != null) {
+          totalBiaya += _parseHarga(data['hargaLayanan']);
+        }
+      }
 
       // Update dokumen Pasien yang SAMA (tidak buat baru).
       final pasienRef = db.collection('Pasien').doc(widget.pasienDocId);
@@ -240,7 +305,40 @@ class _EditPasienPageState extends State<EditPasienPage> {
         'kategoriPasien': selectedKategori,
       });
 
-      // Update / buat AsesmenAwal terkait.
+      // Update Pendaftaran: idPelayanan = array layanan yang dipilih.
+      if (_pendaftaranDocId != null) {
+        batch.update(
+          db.collection('Pendaftaran').doc(_pendaftaranDocId),
+          {
+            'idPelayanan': selectedLayananIds.toList(),
+          },
+        );
+      }
+
+      // Update / buat Transaksi terkait: totalBiaya baru + idUser login.
+      if (_pendaftaranDocId != null) {
+        final trxData = {
+          'idPendaftaran': _pendaftaranDocId,
+          'idUser': idUserLogin,
+          'totalBiaya': totalBiaya,
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+        if (_transaksiDocId != null) {
+          batch.update(
+            db.collection('Transaksi').doc(_transaksiDocId),
+            trxData,
+          );
+        } else {
+          final baru = db.collection('Transaksi').doc();
+          batch.set(baru, {
+            ...trxData,
+            'idTransaksi': baru.id,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      // Update / buat AsesmenAwal terkait (tanpa cekGulaDarah lagi).
       final asesmenData = {
         'idPasien': widget.pasienDocId,
         'idPendaftaran':
@@ -249,7 +347,6 @@ class _EditPasienPageState extends State<EditPasienPage> {
         'tb': _parseDouble(tbController.text),
         'tekananDarah': '$sistolik/$diastolik',
         'catatanAwal': catatanController.text.trim(),
-        'cekGulaDarah': isCekGulaDarah,
       };
       if (_asesmenDocId != null) {
         batch.update(
@@ -400,7 +497,7 @@ class _EditPasienPageState extends State<EditPasienPage> {
                               _buildStepCircle('2', 'Asesmen',
                                   isActive: true),
                               _buildStepLine(),
-                              _buildStepCircle('3', 'Cek darah',
+                              _buildStepCircle('3', 'Layanan',
                                   isActive: false),
                             ],
                           ),
@@ -549,64 +646,203 @@ class _EditPasienPageState extends State<EditPasienPage> {
                               height: 1, color: Color(0xFFF1F5F9)),
                           const SizedBox(height: 20),
 
-                          // ===== SECTION 3: CEK DARAH =====
-                          _buildSectionHeader('3', 'Cek darah',
-                              'Layanan tambahan, tidak wajib'),
+                          // ===== SECTION 3: LAYANAN (sama kayak pendaftaran) =====
+                          _buildSectionHeader('3', 'Layanan',
+                              'Pilih layanan tambahan, boleh lebih dari satu'),
                           const SizedBox(height: 16),
-                          Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFAFAFA),
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                  color: const Color(0xFFF1F5F9)),
-                            ),
-                            child: Row(
-                              children: [
-                                Container(
+                          StreamBuilder<QuerySnapshot>(
+                            stream: FirebaseFirestore.instance
+                                .collection('Layanan')
+                                .snapshots(),
+                            builder: (context, snapshot) {
+                              if (snapshot.connectionState ==
+                                  ConnectionState.waiting) {
+                                return const Center(
+                                  child: Padding(
+                                    padding: EdgeInsets.all(16),
+                                    child:
+                                        CircularProgressIndicator(),
+                                  ),
+                                );
+                              }
+                              if (snapshot.hasError) {
+                                return Container(
+                                  padding: const EdgeInsets.all(16),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFEF2F2),
+                                    borderRadius:
+                                        BorderRadius.circular(16),
+                                    border: Border.all(
+                                        color:
+                                            const Color(0xFFFECACA)),
+                                  ),
+                                  child: Text(
+                                    'Gagal memuat layanan: ${snapshot.error}',
+                                    style: const TextStyle(
+                                        color: Colors.red,
+                                        fontSize: 12),
+                                  ),
+                                );
+                              }
+                              final docs =
+                                  snapshot.data?.docs ?? [];
+                              if (docs.isEmpty) {
+                                return Container(
                                   padding:
-                                      const EdgeInsets.all(10),
+                                      const EdgeInsets.all(16),
                                   decoration: BoxDecoration(
                                     color:
-                                        const Color(0xFFE6F4EA),
+                                        const Color(0xFFFAFAFA),
                                     borderRadius:
-                                        BorderRadius.circular(12),
+                                        BorderRadius.circular(16),
+                                    border: Border.all(
+                                        color: const Color(
+                                            0xFFF1F5F9)),
                                   ),
-                                  child: const Icon(
-                                      Icons.show_chart,
-                                      color: Color(0xFF34A853)),
-                                ),
-                                const SizedBox(width: 12),
-                                const Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                          'Tambahkan cek gula darah',
-                                          style: TextStyle(
+                                  child: const Text(
+                                    'Belum ada layanan. Tambahkan dulu di menu Layanan & Biaya.',
+                                    style: TextStyle(
+                                        color: Colors.grey,
+                                        fontSize: 12),
+                                  ),
+                                );
+                              }
+
+                              int totalHarga = 0;
+                              for (final d in docs) {
+                                if (selectedLayananIds
+                                    .contains(d.id)) {
+                                  final data = d.data()
+                                          as Map<String,
+                                              dynamic>? ??
+                                      {};
+                                  totalHarga += _parseHarga(
+                                      data['hargaLayanan']);
+                                }
+                              }
+
+                              return Column(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    decoration: BoxDecoration(
+                                      color:
+                                          const Color(0xFFFAFAFA),
+                                      borderRadius:
+                                          BorderRadius.circular(
+                                              16),
+                                      border: Border.all(
+                                          color: const Color(
+                                              0xFFF1F5F9)),
+                                    ),
+                                    child:
+                                        ListView.separated(
+                                      shrinkWrap: true,
+                                      physics:
+                                          const NeverScrollableScrollPhysics(),
+                                      itemCount: docs.length,
+                                      separatorBuilder:
+                                          (_, __) =>
+                                              const Divider(
+                                        height: 1,
+                                        color:
+                                            Color(0xFFF1F5F9),
+                                      ),
+                                      itemBuilder:
+                                          (context, index) {
+                                        final doc =
+                                            docs[index];
+                                        final data = doc.data()
+                                                as Map<String,
+                                                    dynamic>? ??
+                                            {};
+                                        final nama =
+                                            (data['namaLayanan'] ??
+                                                    '-')
+                                                .toString();
+                                        final harga =
+                                            _parseHarga(data[
+                                                'hargaLayanan']);
+                                        final checked =
+                                            selectedLayananIds
+                                                .contains(
+                                                    doc.id);
+                                        return CheckboxListTile(
+                                          value: checked,
+                                          onChanged: (val) =>
+                                              setState(() {
+                                            if (val ==
+                                                true) {
+                                              selectedLayananIds
+                                                  .add(doc
+                                                      .id);
+                                            } else {
+                                              selectedLayananIds
+                                                  .remove(
+                                                      doc.id);
+                                            }
+                                          }),
+                                          controlAffinity:
+                                              ListTileControlAffinity
+                                                  .leading,
+                                          activeColor:
+                                              const Color(
+                                                  0xFF007CBA),
+                                          contentPadding:
+                                              const EdgeInsets
+                                                  .symmetric(
+                                                  horizontal:
+                                                      8),
+                                          title: Text(
+                                            nama,
+                                            style:
+                                                const TextStyle(
                                               fontWeight:
-                                                  FontWeight.w600,
-                                              fontSize: 13)),
-                                      SizedBox(height: 2),
-                                      Text(
-                                          'Biaya layanan Rp15.000',
-                                          style: TextStyle(
-                                              color: Colors.grey,
-                                              fontSize: 11)),
-                                    ],
+                                                  FontWeight
+                                                      .w600,
+                                              fontSize:
+                                                  13,
+                                            ),
+                                          ),
+                                          subtitle: Text(
+                                            _formatRupiah(
+                                                harga),
+                                            style:
+                                                const TextStyle(
+                                              color: Color(
+                                                  0xFF007CBA),
+                                              fontWeight:
+                                                  FontWeight
+                                                      .bold,
+                                              fontSize:
+                                                  11,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
                                   ),
-                                ),
-                                Switch(
-                                  value: isCekGulaDarah,
-                                  activeColor:
-                                      const Color(0xFF007CBA),
-                                  onChanged: (val) => setState(
-                                      () =>
-                                          isCekGulaDarah = val),
-                                )
-                              ],
-                            ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    selectedLayananIds
+                                            .isEmpty
+                                        ? 'Belum ada layanan dipilih (opsional).'
+                                        : '${selectedLayananIds.length} layanan dipilih • Total ${_formatRupiah(totalHarga)}',
+                                    style: TextStyle(
+                                      color: selectedLayananIds
+                                              .isEmpty
+                                          ? Colors.grey
+                                          : const Color(
+                                              0xFF007CBA),
+                                      fontSize: 11,
+                                      fontWeight:
+                                          FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                           const SizedBox(height: 24),
 
