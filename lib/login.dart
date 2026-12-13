@@ -300,7 +300,7 @@ class _LoginPageState extends State<LoginPage> {
           break;
         case 'puskesmas':
           destinationPage = const DashboardPuskesmas();
-          break;
+          break;  
         default:
           await FirebaseAuth.instance.signOut();
           showMessage('Hak akses tidak dikenali.');
