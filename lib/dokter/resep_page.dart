@@ -346,18 +346,6 @@ class _BuatResepPageState extends State<BuatResepPage> {
         'createdAt': FieldValue.serverTimestamp(),
       });
 
-      for (final item in obatResep) {
-        final obat = item['obat'] as Obat;
-        final jumlah = item['jumlah'] as int;
-        final obatId = _obatIdByKey[_kunciObat(obat)];
-        final stokDocId = obatId != null ? _stokDocIdByObatId[obatId] : null;
-        if (stokDocId != null) {
-          batch.update(_stokObatRef.doc(stokDocId), {
-            'stokAkhir': FieldValue.increment(-jumlah),
-          });
-        }
-      }
-
       batch.update(_pasienRef.doc(widget.pasien.idPasien), {
         'status': 'Selesai',
         'updatedAt': FieldValue.serverTimestamp(),

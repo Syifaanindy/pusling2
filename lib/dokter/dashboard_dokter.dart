@@ -67,7 +67,10 @@ class _DashboardDokterState extends State<DashboardDokter> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => BuatResepPage(pasien: pasien),
+        builder: (_) => BuatResepPage(
+          pasien: pasien,
+          idJadwal: 'X36Omlyrjgp7u1TBfgbY',
+        ),
       ),
     );
   }
