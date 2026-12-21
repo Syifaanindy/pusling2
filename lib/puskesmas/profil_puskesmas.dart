@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/auth_service.dart';
 import '../login.dart';
 import 'dashboard_puskesmas.dart';
 import 'antrean_puskesmas.dart';
@@ -38,53 +37,28 @@ class _ProfilPuskesmasPageState extends State<ProfilPuskesmasPage> {
   }
 
   Future<void> _loadUserProfile() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) {
+    // Profil dari sesi SQLite (diisi AuthService saat login via API MySQL).
+    final pengguna = AuthService.instance.pengguna;
+    if (pengguna == null) {
       if (mounted) setState(() => _isLoading = false);
       return;
     }
 
-    if (user.email != null && user.email!.isNotEmpty) {
-      _emailController.text = user.email!;
+    if (pengguna.nama != null && pengguna.nama!.isNotEmpty) {
+      _namaController.text = pengguna.nama!;
+    }
+    if (pengguna.email.isNotEmpty) {
+      _emailController.text = pengguna.email;
+    }
+    if (pengguna.noTelepon != null && pengguna.noTelepon!.isNotEmpty) {
+      _teleponController.text = pengguna.noTelepon!;
     }
 
-    try {
-      final doc = await FirebaseFirestore.instance
-          .collection('Users')
-          .doc(user.uid)
-          .get();
-
-      if (doc.exists && doc.data() != null) {
-        final data = doc.data()!;
-        final nama = data['nama']?.toString();
-        final email = data['email']?.toString();
-        final telepon = (data['noTelepon'] ??
-                data['telepon'] ??
-                data['no_hp'] ??
-                data['phone'])
-            ?.toString();
-
-        if (nama != null && nama.isNotEmpty) {
-          _namaController.text = nama;
-        }
-        if (email != null && email.isNotEmpty) {
-          _emailController.text = email;
-        }
-        if (telepon != null && telepon.isNotEmpty) {
-          _teleponController.text = telepon;
-        }
-      }
-    } catch (e) {
-      debugPrint('Gagal memuat profil Firestore: $e');
-    } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
-    }
+    if (mounted) setState(() => _isLoading = false);
   }
 
   Future<void> _saveUserProfile() async {
-    final user = FirebaseAuth.instance.currentUser;
+    final user = AuthService.instance.pengguna;
     if (user == null) return;
 
     final namaBaru = _namaController.text.trim();
@@ -100,12 +74,9 @@ class _ProfilPuskesmasPageState extends State<ProfilPuskesmasPage> {
     setState(() => _isSaving = true);
 
     try {
-      await FirebaseFirestore.instance.collection('Users').doc(user.uid).set(
-        {
-          'nama': namaBaru,
-          'noTelepon': teleponBaru,
-        },
-        SetOptions(merge: true),
+      await AuthService.instance.ubahProfil(
+        nama: namaBaru,
+        noTelepon: teleponBaru,
       );
 
       if (!mounted) return;
@@ -115,7 +86,7 @@ class _ProfilPuskesmasPageState extends State<ProfilPuskesmasPage> {
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Profil berhasil diperbarui ke Firestore.'),
+          content: Text('Profil berhasil diperbarui.'),
           backgroundColor: Color(0xFF269B7B),
         ),
       );
@@ -575,7 +546,7 @@ class _ProfilPuskesmasPageState extends State<ProfilPuskesmasPage> {
             ),
             ElevatedButton(
               onPressed: () async {
-                await FirebaseAuth.instance.signOut();
+                await AuthService.instance.logout();
                 if (!context.mounted) return;
                 Navigator.pushAndRemoveUntil(
                   context,

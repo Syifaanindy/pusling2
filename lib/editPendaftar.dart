@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+
+import 'data/remote/dio_client.dart' show ApiException;
+import 'services/layanan_service.dart';
+import 'services/pasien_service.dart';
+import 'services/pendaftaran_service.dart';
 
 /// Halaman edit dengan form yang SAMA PERSIS field-nya seperti
 /// `lib/pendaftaran.dart` (RegistrasiScreen):
@@ -99,93 +102,24 @@ class _EditPasienPageState extends State<EditPasienPage> {
 
   Future<void> _muatData() async {
     try {
-      final db = FirebaseFirestore.instance;
+      // Pasien + pendaftaran terkait dari API (satu endpoint gabungan).
+      final pendaftaran = await const PendaftaranService().ambil(
+        widget.pasienDocId,
+      );
+      final pasien = pendaftaran;
 
-      // 1. Dokumen Pasien (wajib ada).
-      final pasienDoc =
-          await db.collection('Pasien').doc(widget.pasienDocId).get();
-      final pasien = pasienDoc.data() ?? {};
+      final pendaftaranId = pendaftaran['idPendaftaran']?.toString();
+      final layananTerpilih =
+          ((pendaftaran['idPelayanan'] as List?) ?? [])
+              .map((e) => e.toString())
+              .toList();
 
-      // 2. Pendaftaran terkait (opsional, untuk relasi + layanan).
-      String? pendaftaranId;
-      List<String> layananTerpilih = [];
-      try {
-        final daftar = await db
-            .collection('Pendaftaran')
-            .where('idPasien', isEqualTo: widget.pasienDocId)
-            .limit(1)
-            .get();
-        QueryDocumentSnapshot? daftarDoc;
-        if (daftar.docs.isNotEmpty) {
-          daftarDoc = daftar.docs.first;
-        } else {
-          // Fallback: idPasien kadang disimpan sebagai idPasien field,
-          // kadang docId == idPasien. Coba cari by idPasien field juga.
-          final byField = await db
-              .collection('Pendaftaran')
-              .where('idPasien',
-                  isEqualTo: (pasien['idPasien'] ?? widget.pasienDocId))
-              .limit(1)
-              .get();
-          if (byField.docs.isNotEmpty) {
-            daftarDoc = byField.docs.first;
-          }
-        }
-        if (daftarDoc != null) {
-          pendaftaranId = daftarDoc.id;
-          final rawLayanan =
-              (daftarDoc.data() as Map<String, dynamic>?)?['idPelayanan'];
-          if (rawLayanan is List) {
-            layananTerpilih =
-                rawLayanan.map((e) => e.toString()).toList();
-          }
-        }
-      } catch (_) {}
-
-      // 2b. Transaksi terkait (opsional, untuk update totalBiaya nanti).
-      String? transaksiId;
-      try {
-        if (pendaftaranId != null) {
-          final trx = await db
-              .collection('Transaksi')
-              .where('idPendaftaran', isEqualTo: pendaftaranId)
-              .limit(1)
-              .get();
-          if (trx.docs.isNotEmpty) {
-            transaksiId = trx.docs.first.id;
-          }
-        }
-      } catch (_) {}
-
-      // 3. AsesmenAwal terkait (opsional — kalau belum ada, form dikosongkan).
+      // Asesmen awal terkait (opsional).
       Map<String, dynamic>? asesmen;
-      String? asesmenId;
       try {
-        QuerySnapshot q;
-        if (pendaftaranId != null) {
-          q = await db
-              .collection('AsesmenAwal')
-              .where('idPendaftaran', isEqualTo: pendaftaranId)
-              .limit(1)
-              .get();
-          if (q.docs.isEmpty) {
-            q = await db
-                .collection('AsesmenAwal')
-                .where('idPasien', isEqualTo: widget.pasienDocId)
-                .limit(1)
-                .get();
-          }
-        } else {
-          q = await db
-              .collection('AsesmenAwal')
-              .where('idPasien', isEqualTo: widget.pasienDocId)
-              .limit(1)
-              .get();
-        }
-        if (q.docs.isNotEmpty) {
-          asesmenId = q.docs.first.id;
-          asesmen = q.docs.first.data() as Map<String, dynamic>?;
-        }
+        asesmen = await const PasienService().ambilAsesmenAwal(
+          widget.pasienDocId,
+        );
       } catch (_) {}
 
       if (!mounted) return;
@@ -204,8 +138,6 @@ class _EditPasienPageState extends State<EditPasienPage> {
 
         _statusPasien = (pasien['status'] ?? 'Menunggu').toString();
         _pendaftaranDocId = pendaftaranId;
-        _asesmenDocId = asesmenId;
-        _transaksiDocId = transaksiId;
         selectedLayananIds = layananTerpilih.toSet();
 
         if (asesmen != null) {
@@ -278,101 +210,38 @@ class _EditPasienPageState extends State<EditPasienPage> {
     }
     setState(() => _isSaving = true);
     try {
-      final db = FirebaseFirestore.instance;
-      final idUserLogin = FirebaseAuth.instance.currentUser?.uid;
-      final batch = db.batch();
-
       final sistolik = int.parse(sistolikController.text.trim());
       final diastolik = int.parse(diastolikController.text.trim());
 
-      // totalBiaya dihitung ulang dari server sesuai layanan yang dicentang.
-      int totalBiaya = 0;
-      for (final id in selectedLayananIds) {
-        final snap = await db.collection('Layanan').doc(id).get();
-        final data = snap.data();
-        if (data != null) {
-          totalBiaya += _parseHarga(data['hargaLayanan']);
-        }
-      }
-
-      // Update dokumen Pasien yang SAMA (tidak buat baru).
-      final pasienRef = db.collection('Pasien').doc(widget.pasienDocId);
-      batch.update(pasienRef, {
+      // Semua perubahan ditulis server dalam satu transaksi MySQL:
+      // data pasien, layanan+total transaksi, dan asesmen awal.
+      await const PendaftaranService().ubah(widget.pasienDocId, {
         'nik': nikController.text.trim().replaceAll(' ', ''),
         'nama': namaController.text.trim(),
         'umur': int.parse(usiaController.text.trim()),
         'statusBPJS': selectedPembayaran,
         'kategoriPasien': selectedKategori,
-      });
-
-      // Update Pendaftaran: idPelayanan = array layanan yang dipilih.
-      if (_pendaftaranDocId != null) {
-        batch.update(
-          db.collection('Pendaftaran').doc(_pendaftaranDocId),
-          {
-            'idPelayanan': selectedLayananIds.toList(),
-          },
-        );
-      }
-
-      // Update / buat Transaksi terkait: totalBiaya baru + idUser login.
-      if (_pendaftaranDocId != null) {
-        final trxData = {
-          'idPendaftaran': _pendaftaranDocId,
-          'idUser': idUserLogin,
-          'totalBiaya': totalBiaya,
-          'updatedAt': FieldValue.serverTimestamp(),
-        };
-        if (_transaksiDocId != null) {
-          batch.update(
-            db.collection('Transaksi').doc(_transaksiDocId),
-            trxData,
-          );
-        } else {
-          final baru = db.collection('Transaksi').doc();
-          batch.set(baru, {
-            ...trxData,
-            'idTransaksi': baru.id,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-        }
-      }
-
-      // Update / buat AsesmenAwal terkait (tanpa cekGulaDarah lagi).
-      final asesmenData = {
-        'idPasien': widget.pasienDocId,
-        'idPendaftaran':
-            _pendaftaranDocId ?? widget.pasienDocId, // fallback aman
+        'nomorAntrean': widget.nomorAntrean,
+        'status': _statusPasien,
+        'idPendaftaran': _pendaftaranDocId == null
+            ? null
+            : int.tryParse(_pendaftaranDocId!),
+        'layananIds': selectedLayananIds.map(int.parse).toList(),
         'bb': _parseDouble(bbController.text),
         'tb': _parseDouble(tbController.text),
         'tekananDarah': '$sistolik/$diastolik',
         'catatanAwal': catatanController.text.trim(),
-      };
-      if (_asesmenDocId != null) {
-        batch.update(
-            db.collection('AsesmenAwal').doc(_asesmenDocId), asesmenData);
-      } else {
-        final baru = db.collection('AsesmenAwal').doc();
-        batch.set(baru, {
-          ...asesmenData,
-          'idAsesmen': baru.id,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      }
+      });
 
-      await batch.commit();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Data pasien berhasil diperbarui.')),
       );
       Navigator.pop(context);
-    } on FirebaseException catch (e) {
+    } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal menyimpan (${e.code}): ${e.message}'),
-          backgroundColor: Colors.red,
-        ),
+        SnackBar(content: Text('Gagal menyimpan: ${e.pesan}'), backgroundColor: Colors.red),
       );
     } catch (e) {
       if (!mounted) return;
@@ -650,10 +519,10 @@ class _EditPasienPageState extends State<EditPasienPage> {
                           _buildSectionHeader('3', 'Layanan',
                               'Pilih layanan tambahan, boleh lebih dari satu'),
                           const SizedBox(height: 16),
-                          StreamBuilder<QuerySnapshot>(
-                            stream: FirebaseFirestore.instance
-                                .collection('Layanan')
-                                .snapshots(),
+                          StreamBuilder<List<Map<String, dynamic>>>(
+                            stream: Stream.fromFuture(
+                              const LayananService().daftar(),
+                            ),
                             builder: (context, snapshot) {
                               if (snapshot.connectionState ==
                                   ConnectionState.waiting) {
@@ -684,8 +553,7 @@ class _EditPasienPageState extends State<EditPasienPage> {
                                   ),
                                 );
                               }
-                              final docs =
-                                  snapshot.data?.docs ?? [];
+                              final docs = snapshot.data ?? [];
                               if (docs.isEmpty) {
                                 return Container(
                                   padding:
@@ -710,14 +578,12 @@ class _EditPasienPageState extends State<EditPasienPage> {
 
                               int totalHarga = 0;
                               for (final d in docs) {
-                                if (selectedLayananIds
-                                    .contains(d.id)) {
-                                  final data = d.data()
-                                          as Map<String,
-                                              dynamic>? ??
-                                      {};
+                                if (selectedLayananIds.contains(
+                                  d['idLayanan'].toString(),
+                                )) {
                                   totalHarga += _parseHarga(
-                                      data['hargaLayanan']);
+                                    d['hargaLayanan'],
+                                  );
                                 }
                               }
 
@@ -751,12 +617,10 @@ class _EditPasienPageState extends State<EditPasienPage> {
                                       ),
                                       itemBuilder:
                                           (context, index) {
-                                        final doc =
-                                            docs[index];
-                                        final data = doc.data()
-                                                as Map<String,
-                                                    dynamic>? ??
-                                            {};
+                                        final data = docs[index];
+                                        final docId =
+                                            data['idLayanan']
+                                                .toString();
                                         final nama =
                                             (data['namaLayanan'] ??
                                                     '-')
@@ -766,8 +630,7 @@ class _EditPasienPageState extends State<EditPasienPage> {
                                                 'hargaLayanan']);
                                         final checked =
                                             selectedLayananIds
-                                                .contains(
-                                                    doc.id);
+                                                .contains(docId);
                                         return CheckboxListTile(
                                           value: checked,
                                           onChanged: (val) =>
@@ -775,12 +638,10 @@ class _EditPasienPageState extends State<EditPasienPage> {
                                             if (val ==
                                                 true) {
                                               selectedLayananIds
-                                                  .add(doc
-                                                      .id);
+                                                  .add(docId);
                                             } else {
                                               selectedLayananIds
-                                                  .remove(
-                                                      doc.id);
+                                                  .remove(docId);
                                             }
                                           }),
                                           controlAffinity:

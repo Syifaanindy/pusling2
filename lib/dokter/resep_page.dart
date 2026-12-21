@@ -1,9 +1,11 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../models/data_obat.dart';
 import '../models/obat.dart';
+import '../data/remote/dio_client.dart' show ApiException;
 import '../models/pasien.dart';
+import '../services/auth_service.dart';
+import '../services/obat_service.dart';
+import '../services/resep_service.dart';
 
 class BuatResepPage extends StatefulWidget {
   final Pasien pasien;
@@ -27,10 +29,6 @@ class _BuatResepPageState extends State<BuatResepPage> {
   final TextEditingController durasiController = TextEditingController();
   final TextEditingController catatanController = TextEditingController();
 
-  final _resepRef = FirebaseFirestore.instance.collection('Resep');
-  final _obatRef = FirebaseFirestore.instance.collection('Obat');
-  final _stokObatRef = FirebaseFirestore.instance.collection('StokObat');
-  final _pasienRef = FirebaseFirestore.instance.collection('Pasien');
 
   List<Obat> _sumberObat = List<Obat>.from(obatList);
   final Map<String, String> _obatIdByKey = {};
@@ -51,94 +49,23 @@ class _BuatResepPageState extends State<BuatResepPage> {
   @override
   void initState() {
     super.initState();
-    _muatDaftarObatFirestore();
+    _muatDaftarObat();
   }
 
-  // READ: Ambil daftar obat aktif dari koleksi 'Obat' & stok dari 'StokObat'
-  Future<void> _muatDaftarObatFirestore() async {
+  // READ: Ambil daftar obat aktif (stok digabung dari API)
+  Future<void> _muatDaftarObat() async {
     try {
-      final snap = await _obatRef
-          .where('statusAktif', isEqualTo: true)
-          .get();
-      if (!mounted || snap.docs.isEmpty) return;
+      final loaded = await const ObatService().daftar(aktif: '1');
+      if (loaded.isEmpty || !mounted) return;
 
-      final Map<String, String> obatIdMap = {};
-      final Map<String, String> stokDocMap = {};
-      final List<Obat> loaded = [];
-
-      for (final doc in snap.docs) {
-        final rawData = doc.data();
-        final data = rawData is Map<String, dynamic>
-            ? rawData
-            : Map<String, dynamic>.from(rawData as Map);
-
-        final nama = (data['namaObat'] ?? data['nama'] ?? '').toString();
-        if (nama.isEmpty) continue;
-
-        int stokAwal = 0;
-        int stokAkhir = 0;
-
-        var stokSnap = widget.idJadwal != null && widget.idJadwal!.isNotEmpty
-            ? await _stokObatRef
-                .where('idObat', isEqualTo: doc.id)
-                .where('idJadwal', isEqualTo: widget.idJadwal)
-                .limit(1)
-                .get()
-            : await _stokObatRef
-                .where('idObat', isEqualTo: doc.id)
-                .limit(1)
-                .get();
-
-        if (stokSnap.docs.isNotEmpty) {
-          final stokDoc = stokSnap.docs.first;
-          final rawStok = stokDoc.data();
-          final stokData = rawStok is Map<String, dynamic>
-              ? rawStok
-              : Map<String, dynamic>.from(rawStok as Map);
-
-          stokDocMap[doc.id] = stokDoc.id;
-
-          final awalRaw = stokData['stokAwal'] ?? 0;
-          stokAwal = awalRaw is int
-              ? awalRaw
-              : int.tryParse(awalRaw.toString()) ?? 0;
-
-          final akhirRaw = stokData['stokAkhir'] ?? stokAwal;
-          stokAkhir = akhirRaw is int
-              ? akhirRaw
-              : int.tryParse(akhirRaw.toString()) ?? 0;
-        } else {
-          final stokRaw = data['stokSekarang'] ?? data['stok'] ?? 0;
-          stokAkhir = stokRaw is int
-              ? stokRaw
-              : int.tryParse(stokRaw.toString()) ?? 0;
-          stokAwal = stokAkhir;
-        }
-
-        final obatItem = Obat(
-          kodeKFA: (data['kodeKFA'] ?? doc.id).toString(),
-          nama: nama,
-          berat: (data['berat'] ?? '-').toString(),
-          bentuk: (data['bentuk'] ?? 'Tablet').toString(),
-          stokAwal: stokAwal,
-          stokSekarang: stokAkhir,
-        );
-
-        obatIdMap[_kunciObat(obatItem)] = doc.id;
-        loaded.add(obatItem);
-      }
-
-      if (loaded.isNotEmpty && mounted) {
-        setState(() {
-          _obatIdByKey
-            ..clear()
-            ..addAll(obatIdMap);
-          _stokDocIdByObatId
-            ..clear()
-            ..addAll(stokDocMap);
-          _sumberObat = loaded;
-        });
-      }
+      setState(() {
+        _obatIdByKey
+          ..clear()
+          ..addEntries(
+            loaded.map((o) => MapEntry(_kunciObat(o), o.idObat ?? '')),
+          );
+        _sumberObat = loaded;
+      });
     } catch (_) {}
   }
 
@@ -309,18 +236,17 @@ class _BuatResepPageState extends State<BuatResepPage> {
     tampilkanPesan('Obat berhasil dihapus dari resep.');
   }
 
-  Future<void> _simpanResepKeFirestore() async {
+  Future<void> _simpanResep() async {
     if (_isSaving) return;
     setState(() => _isSaving = true);
 
     try {
-      final uid = FirebaseAuth.instance.currentUser?.uid;
-      final batch = FirebaseFirestore.instance.batch();
-      final resepDoc = _resepRef.doc();
+      final idDokter = AuthService.instance.pengguna?.idPengguna;
 
       final listObatMap = obatResep.map((item) {
         final obat = item['obat'] as Obat;
         return {
+          'idObat': int.tryParse(_obatIdByKey[_kunciObat(obat)] ?? ''),
           'kodeKFA': obat.kodeKFA,
           'nama': obat.nama,
           'berat': obat.berat,
@@ -333,31 +259,25 @@ class _BuatResepPageState extends State<BuatResepPage> {
         };
       }).toList();
 
-      batch.set(resepDoc, {
-        'idResep': resepDoc.id,
+      // Server menyimpan resep, mengurangi stok, dan mengubah
+      // status pasien dalam satu transaksi MySQL.
+      await const ResepService().buat({
         'idPasien': widget.pasien.idPasien,
         'idJadwal': widget.idJadwal,
         'nomorAntrean': widget.pasien.nomorAntrean,
         'namaPasien': widget.pasien.nama,
-        'idDokter': uid,
+        'idDokter': idDokter,
+        'statusPasien': 'Selesai',
         'statusResep': 'Menunggu',
         'catatan': catatanController.text.trim(),
         'obatList': listObatMap,
-        'createdAt': FieldValue.serverTimestamp(),
       });
-
-      batch.update(_pasienRef.doc(widget.pasien.idPasien), {
-        'status': 'Selesai',
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-
-      await batch.commit();
 
       if (!mounted) return;
       Navigator.pop(context);
-      tampilkanPesan('Resep berhasil disimpan ke Firebase.');
-    } on FirebaseException catch (e) {
-      tampilkanPesan('Gagal menyimpan resep (${e.code}): ${e.message ?? '-'}');
+      tampilkanPesan('Resep berhasil disimpan.');
+    } on ApiException catch (e) {
+      tampilkanPesan('Gagal menyimpan resep: ${e.pesan}');
     } catch (e) {
       tampilkanPesan('Terjadi kesalahan saat menyimpan resep: $e');
     } finally {
@@ -902,7 +822,7 @@ class _BuatResepPageState extends State<BuatResepPage> {
                   ? null
                   : () async {
                       Navigator.pop(dialogContext);
-                      await _simpanResepKeFirestore();
+                      await _simpanResep();
                     },
               child: Text(_isSaving ? 'Menyimpan...' : 'Konfirmasi'),
             ),

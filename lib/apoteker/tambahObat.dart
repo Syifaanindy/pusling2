@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+
+import '../services/auth_service.dart';
+import '../services/obat_service.dart';
 
 class TambahObatPage extends StatefulWidget {
   final String? idJadwal;
@@ -53,7 +54,7 @@ class _TambahObatPageState extends State<TambahObatPage> {
   Future<void> _simpanObatBaru() async {
     if (!_formKey.currentState!.validate()) return;
 
-    final user = FirebaseAuth.instance.currentUser;
+    final user = AuthService.instance.pengguna;
 
     if (user == null) {
       _tampilkanPesan('Silakan login terlebih dahulu');
@@ -76,39 +77,18 @@ class _TambahObatPageState extends State<TambahObatPage> {
       final int stokAwal =
           int.parse(_stokAwalController.text.trim());
 
-      final firestore = FirebaseFirestore.instance;
-
-      // Membuat referensi dokumen obat
-      final obatRef = firestore.collection('Obat').doc();
-
-      // Membuat referensi dokumen stok
-      final stokRef = firestore.collection('StokObat').doc();
-
-      // Menyimpan kedua dokumen sekaligus
-      final batch = firestore.batch();
-
-      // Data master obat
-      batch.set(obatRef, {
-        'idObat': obatRef.id,
-        'namaObat': _namaController.text.trim(),
-        'harga': harga,
-        'kodeKFA': _kodeKFAController.text.trim(),
-        'berat': _beratController.text.trim(),
-        'bentuk': _bentukController!,
-        'statusAktif': true,
-      });
-
-      // Data stok untuk kegiatan Pusling
-      batch.set(stokRef, {
-        'idStokObat': stokRef.id,
-        'idObat': obatRef.id,
-        'idJadwal': widget.idJadwal,
-        'idUser': user.uid,
-        'stokAwal': stokAwal,
-        'stokAkhir': stokAwal,
-      });
-
-      await batch.commit();
+      // Simpan via ObatService: obat+stok ke MySQL lewat API,
+      // lalu salinannya disimpan ke cache SQLite.
+      await const ObatService().simpanBaru(
+        kodeKFA: _kodeKFAController.text.trim(),
+        nama: _namaController.text.trim(),
+        berat: _beratController.text.trim(),
+        bentuk: _bentukController!,
+        harga: harga,
+        stokAwal: stokAwal,
+        idJadwal: widget.idJadwal!,
+        idUser: user.idPengguna,
+      );
 
       if (!mounted) return;
 

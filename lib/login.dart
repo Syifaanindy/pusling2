@@ -6,8 +6,8 @@ import '../apoteker/manajemenObat.dart';
 import '../apoteker/dashboard_apoteker.dart';
 import '../dokter/dashboard_dokter.dart';
 import 'puskesmas/dashboard_puskesmas.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'data/remote/dio_client.dart' show ApiException;
+import 'services/auth_service.dart';
 
 enum UserRole { petugas, dokter, apoteker, puskesmas }
 
@@ -244,51 +244,16 @@ class _LoginPageState extends State<LoginPage> {
     setState(() => isLoggingIn = true);
 
     try {
-      final credential =
-          await FirebaseAuth.instance.signInWithEmailAndPassword(
-        email: email,
-        password: password,
+      // Login + cek role di AuthService (API MySQL), lalu sesi disimpan
+      // ke SQLite di sana — perilaku role-check sama seperti sebelumnya.
+      final akun = await AuthService.instance.login(
+        email,
+        password,
+        roleDipilih: selectedRole.name,
       );
 
-      final user = credential.user;
-      if (user == null) {
-        showMessage('Akun tidak ditemukan.');
-        return;
-      }
-
-      final userDoc = await FirebaseFirestore.instance
-          .collection('Users')
-          .doc(user.uid)
-          .get();
-
-      debugPrint('LOGIN UID: ${user.uid}');
-      debugPrint('DOCUMENT EXISTS: ${userDoc.exists}');
-      debugPrint('DOCUMENT DATA: ${userDoc.data()}');
-
-      if (!userDoc.exists) {
-        await FirebaseAuth.instance.signOut();
-        showMessage('Data pengguna tidak ditemukan di Firestore (Users/${user.uid}).');
-        return;
-      }
-
-      final userData = userDoc.data()!;
-      final rawRole = userData['role'];
-
-      if (rawRole is! String) {
-        await FirebaseAuth.instance.signOut();
-        showMessage('Hak akses pengguna tidak valid.');
-        return;
-      }
-
-      final role = rawRole.trim().toLowerCase();
-      if (role != selectedRole.name) {
-        await FirebaseAuth.instance.signOut();
-        showMessage('Role akun "$role" tidak sesuai dengan pilihan "${selectedRole.name}".');
-        return;
-      }
-
       Widget destinationPage;
-      switch (role) {
+      switch (akun.role) {
         case 'apoteker':
           destinationPage = DashboardApoteker();
           break;
@@ -300,9 +265,9 @@ class _LoginPageState extends State<LoginPage> {
           break;
         case 'puskesmas':
           destinationPage = const DashboardPuskesmas();
-          break;  
+          break;
         default:
-          await FirebaseAuth.instance.signOut();
+          await AuthService.instance.logout();
           showMessage('Hak akses tidak dikenali.');
           return;
       }
@@ -315,29 +280,8 @@ class _LoginPageState extends State<LoginPage> {
           builder: (context) => destinationPage,
         ),
       );
-    } on FirebaseAuthException catch (e) {
-      String message;
-      switch (e.code) {
-        case 'invalid-email':
-          message = 'Format email tidak valid.';
-          break;
-        case 'user-not-found':
-        case 'invalid-credential':
-          message = 'Email atau kata sandi salah.';
-          break;
-        case 'wrong-password':
-          message = 'Kata sandi salah.';
-          break;
-        case 'user-disabled':
-          message = 'Akun ini telah dinonaktifkan.';
-          break;
-        case 'too-many-requests':
-          message = 'Terlalu banyak percobaan. Coba lagi nanti.';
-          break;
-        default:
-          message = 'Login gagal (${e.code}). Silakan coba kembali.';
-      }
-      showMessage(message);
+    } on ApiException catch (e) {
+      showMessage(e.pesan);
     } catch (e) {
       debugPrint('LOGIN ERROR: $e');
       showMessage('Terjadi kesalahan saat login: $e');

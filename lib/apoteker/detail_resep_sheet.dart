@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../models/obat.dart';
+import '../services/obat_service.dart';
 
 typedef DataMap = Map<String, dynamic>;
 
@@ -403,12 +404,9 @@ class DetailResepBottomSheet extends StatelessWidget {
     debugPrint('Kode KFA resep: $kodeKFA');
     debugPrint('ID Jadwal resep: $idJadwal');
 
-    return FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      future: FirebaseFirestore.instance
-          .collection('Obat')
-          .where('kodeKFA', isEqualTo: kodeKFA)
-          .limit(1)
-          .get(),
+    // Stok berasal dari gabungan Obat+StokObat di ObatService.daftar().
+    return FutureBuilder<List<Obat>>(
+      future: const ObatService().daftar(aktif: '1'),
       builder: (context, obatSnapshot) {
         if (obatSnapshot.connectionState == ConnectionState.waiting) {
           return const Padding(
@@ -421,97 +419,28 @@ class DetailResepBottomSheet extends StatelessWidget {
           debugPrint('ERROR PENCARIAN OBAT: ${obatSnapshot.error}');
         }
 
-        if (!obatSnapshot.hasData ||
-            obatSnapshot.data!.docs.isEmpty) {
-          debugPrint('OBAT TIDAK DITEMUKAN: $kodeKFA');
-
-          return _buildKartuObat(
-            kodeKFA: kodeKFA,
-            nama: nama,
-            berat: berat,
-            bentuk: bentuk,
-            jumlah: jumlah,
-            aturanPakai: aturanPakai,
-            stokTersedia: 0,
-            tabletPerMinum: tabletPerMinum,
-            frekuensi: frekuensi,
-            durasi: durasi,
-          );
+        final daftarObat = obatSnapshot.data ?? [];
+        Obat? ditemukan;
+        for (final o in daftarObat) {
+          if (o.kodeKFA.trim() == kodeKFA) {
+            ditemukan = o;
+            break;
+          }
         }
 
-        final obatDoc = obatSnapshot.data!.docs.first;
-        final String idObat = obatDoc.id;
+        final int stokTersedia = ditemukan?.stokSekarang ?? 0;
 
-        debugPrint('ID OBAT DITEMUKAN: $idObat');
-
-        if (idJadwal.isEmpty) {
-          debugPrint('ERROR: ID JADWAL KOSONG');
-
-          return _buildKartuObat(
-            kodeKFA: kodeKFA,
-            nama: nama,
-            berat: berat,
-            bentuk: bentuk,
-            jumlah: jumlah,
-            aturanPakai: aturanPakai,
-            stokTersedia: 0,
-            tabletPerMinum: tabletPerMinum,
-            frekuensi: frekuensi,
-            durasi: durasi,
-          );
-        }
-
-        return FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          future: FirebaseFirestore.instance
-              .collection('StokObat')
-              .where('idObat', isEqualTo: idObat)
-              .where('idJadwal', isEqualTo: idJadwal)
-              .limit(1)
-              .get(),
-          builder: (context, stokSnapshot) {
-            if (stokSnapshot.connectionState ==
-                ConnectionState.waiting) {
-              return const Padding(
-                padding: EdgeInsets.all(20),
-                child: Center(child: CircularProgressIndicator()),
-              );
-            }
-
-            int stokTersedia = 0;
-
-            if (stokSnapshot.hasError) {
-              debugPrint('ERROR PENCARIAN STOK: ${stokSnapshot.error}');
-            } else if (stokSnapshot.hasData &&
-                stokSnapshot.data!.docs.isNotEmpty) {
-              final stokData =
-                  stokSnapshot.data!.docs.first.data();
-
-              debugPrint('DATA STOK DITEMUKAN: $stokData');
-
-              stokTersedia =
-                  (stokData['stokAkhir'] as num?)?.toInt() ?? 0;
-            } else {
-              debugPrint('DOKUMEN STOK TIDAK DITEMUKAN');
-              debugPrint('ID OBAT YANG DICARI: $idObat');
-              debugPrint('ID JADWAL YANG DICARI: $idJadwal');
-            }
-
-            debugPrint('STOK AKHIR: $stokTersedia');
-            debugPrint('===================================');
-
-            return _buildKartuObat(
-              kodeKFA: kodeKFA,
-              nama: nama,
-              berat: berat,
-              bentuk: bentuk,
-              jumlah: jumlah,
-              aturanPakai: aturanPakai,
-              stokTersedia: stokTersedia,
-              tabletPerMinum: tabletPerMinum,
-              frekuensi: frekuensi,
-              durasi: durasi,
-            );
-          },
+        return _buildKartuObat(
+          kodeKFA: kodeKFA,
+          nama: nama,
+          berat: berat,
+          bentuk: bentuk,
+          jumlah: jumlah,
+          aturanPakai: aturanPakai,
+          stokTersedia: stokTersedia,
+          tabletPerMinum: tabletPerMinum,
+          frekuensi: frekuensi,
+          durasi: durasi,
         );
       },
     );

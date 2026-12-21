@@ -4,7 +4,7 @@ import '../antrean.dart';
 import '../apoteker/manajemenObat.dart';
 import '../main.dart';
 import '../login.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/jadwal_service.dart';
 
 class DashboardApoteker extends StatelessWidget {
   const DashboardApoteker({super.key});
@@ -195,12 +195,10 @@ class DashboardApoteker extends StatelessWidget {
                       backgroundColor: const Color(0xFFE6F8F2),
                       onTap: () async {
                         try {
-                          final jadwal = await FirebaseFirestore.instance
-                              .collection('Jadwal')
-                              .doc('X36Omlyrjgp7u1TBfgbY')
-                              .get();
+                          final daftarJadwal =
+                              await const JadwalService().daftar();
 
-                          if (!jadwal.exists) {
+                          if (daftarJadwal.isEmpty) {
                             if (!context.mounted) return;
 
                             ScaffoldMessenger.of(context).showSnackBar(
@@ -217,7 +215,7 @@ class DashboardApoteker extends StatelessWidget {
                             context,
                             MaterialPageRoute(
                               builder: (context) => ManajemenObatPage(
-                                idJadwal: jadwal.id,
+                                idJadwal: daftarJadwal.first['idJadwal'].toString(),
                               ),
                             ),
                           );

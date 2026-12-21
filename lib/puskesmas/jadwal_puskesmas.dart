@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/jadwal_service.dart';
 import 'dashboard_puskesmas.dart';
 import 'antrean_puskesmas.dart';
 import 'profil_puskesmas.dart';
@@ -54,6 +54,15 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
     return a.year == b.year && a.month == b.month && a.day == b.day;
   }
 
+  // Tanggal dari API MySQL berupa String "2026-05-13".
+  DateTime? _parseTanggal(dynamic nilai) =>
+      DateTime.tryParse(nilai?.toString() ?? '');
+
+  String _formatTanggalSql(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-'
+      '${d.day.toString().padLeft(2, '0')}';
+
   void _changeMonth(int delta) {
     setState(() {
       _selectedMonth = DateTime(
@@ -66,10 +75,10 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
   Future<void> _sinkronkanJadwal() async {
     setState(() => _isSyncing = true);
     try {
-      final col = FirebaseFirestore.instance.collection('jadwal_pusling');
-      final snapshot = await col.limit(1).get();
+      const service = JadwalService();
+      final existing = await service.daftar();
 
-      if (snapshot.docs.isEmpty) {
+      if (existing.isEmpty) {
         final now = DateTime.now();
         final today = DateTime(now.year, now.month, now.day);
 
@@ -77,38 +86,35 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
           {
             'wilayah': 'Kelurahan Sukamaju',
             'lokasi': 'Balai RW 04',
-            'waktu': '08.00–12.00 WIB',
+            'waktu': '08.00\u201312.00 WIB',
             'petugas': 'Dr. Andi, Sari (Petugas), Budi (Apoteker)',
-            'tanggal': Timestamp.fromDate(today),
-            'createdAt': FieldValue.serverTimestamp(),
+            'tanggal': _formatTanggalSql(today),
           },
           {
             'wilayah': 'Desa Mekarsari',
             'lokasi': 'Posyandu Melati',
-            'waktu': '08.00–11.30 WIB',
+            'waktu': '08.00\u201311.30 WIB',
             'petugas': 'Dr. Rina, Dewi (Petugas), Hendra (Apoteker)',
-            'tanggal': Timestamp.fromDate(today.add(const Duration(days: 3))),
-            'createdAt': FieldValue.serverTimestamp(),
+            'tanggal': _formatTanggalSql(today.add(const Duration(days: 3))),
           },
           {
             'wilayah': 'Kelurahan Cendana',
             'lokasi': 'Aula Kelurahan',
-            'waktu': '09.00–12.00 WIB',
+            'waktu': '09.00\u201312.00 WIB',
             'petugas': 'Dr. Andi, Sari (Petugas), Budi (Apoteker)',
-            'tanggal': Timestamp.fromDate(today.add(const Duration(days: 7))),
-            'createdAt': FieldValue.serverTimestamp(),
+            'tanggal': _formatTanggalSql(today.add(const Duration(days: 7))),
           },
         ];
 
         for (final item in sampleData) {
-          await col.add(item);
+          await service.buat(item);
         }
       }
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Jadwal berhasil disinkronkan dengan Firestore.'),
+          content: Text('Jadwal berhasil disinkronkan dengan server.'),
           backgroundColor: tealGreen,
         ),
       );
@@ -148,8 +154,9 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
       DateTime.now().day,
     );
 
-    if (existingData != null && existingData['tanggal'] is Timestamp) {
-      pickedDate = (existingData['tanggal'] as Timestamp).toDate();
+    final tanggalLama = _parseTanggal(existingData?['tanggal']);
+    if (tanggalLama != null) {
+      pickedDate = tanggalLama;
     }
 
     showModalBottomSheet(
@@ -196,7 +203,7 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Agenda akan tersimpan ke Cloud Firestore',
+                      'Agenda akan tersimpan ke server MySQL',
                       style: GoogleFonts.inter(
                         fontSize: 12,
                         color: mutedText,
@@ -313,24 +320,14 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
                             'petugas': petugas.isEmpty
                                 ? 'Tim Pusling Puskesmas'
                                 : petugas,
-                            'tanggal': Timestamp.fromDate(
-                              DateTime(
-                                pickedDate.year,
-                                pickedDate.month,
-                                pickedDate.day,
-                              ),
-                            ),
-                            'updatedAt': FieldValue.serverTimestamp(),
+                            'tanggal': _formatTanggalSql(pickedDate),
                           };
 
-                          final col = FirebaseFirestore.instance
-                              .collection('jadwal_pusling');
-
+                          const service = JadwalService();
                           if (docId == null) {
-                            payload['createdAt'] = FieldValue.serverTimestamp();
-                            await col.add(payload);
+                            await service.buat(payload);
                           } else {
-                            await col.doc(docId).update(payload);
+                            await service.ubah(int.parse(docId), payload);
                           }
 
                           if (!context.mounted) return;
@@ -499,10 +496,9 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
                   Expanded(
                     child: ElevatedButton.icon(
                       onPressed: () async {
-                        await FirebaseFirestore.instance
-                            .collection('jadwal_pusling')
-                            .doc(docId)
-                            .delete();
+                        await const JadwalService().hapus(
+                          int.parse(docId),
+                        );
                         if (!context.mounted) return;
                         Navigator.pop(context);
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -581,21 +577,30 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
     return Scaffold(
       backgroundColor: const Color(0xFFF7F9FC),
       body: SafeArea(
-        child: StreamBuilder<QuerySnapshot>(
-          stream: FirebaseFirestore.instance
-              .collection('jadwal_pusling')
-              .where(
-                'tanggal',
-                isGreaterThanOrEqualTo: Timestamp.fromDate(startOfMonth),
-              )
-              .where(
-                'tanggal',
-                isLessThanOrEqualTo: Timestamp.fromDate(endOfMonth),
-              )
-              .orderBy('tanggal', descending: false)
-              .snapshots(),
+        child: StreamBuilder<List<Map<String, dynamic>>>(
+          stream: () async* {
+            Future<List<Map<String, dynamic>>> ambil() async {
+              final semua = await const JadwalService().daftar();
+              return semua.where((j) {
+                final tgl = _parseTanggal(j['tanggal']);
+                return tgl != null &&
+                    !tgl.isBefore(startOfMonth) &&
+                    !tgl.isAfter(endOfMonth);
+              }).toList()
+                ..sort(
+                  (a, b) => (a['tanggal'] ?? '').toString().compareTo(
+                    (b['tanggal'] ?? '').toString(),
+                  ),
+                );
+            }
+
+            yield await ambil();
+            yield* Stream.periodic(
+              const Duration(seconds: 8),
+            ).asyncMap((_) => ambil());
+          }(),
           builder: (context, snapshot) {
-            final docs = snapshot.data?.docs ?? [];
+            final docs = snapshot.data ?? [];
 
             return SingleChildScrollView(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
@@ -826,10 +831,12 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
                   else
                     Column(
                       children: docs.map((doc) {
-                        final data = doc.data() as Map<String, dynamic>;
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 14),
-                          child: _buildScheduleCard(doc.id, data),
+                          child: _buildScheduleCard(
+                            doc['idJadwal'].toString(),
+                            doc,
+                          ),
                         );
                       }).toList(),
                     ),
@@ -1028,9 +1035,7 @@ class _JadwalPuskesmasPageState extends State<JadwalPuskesmasPage> {
   }
 
   Widget _buildScheduleCard(String docId, Map<String, dynamic> data) {
-    final DateTime tanggal = data['tanggal'] is Timestamp
-        ? (data['tanggal'] as Timestamp).toDate()
-        : DateTime.now();
+    final DateTime tanggal = _parseTanggal(data['tanggal']) ?? DateTime.now();
 
     final now = DateTime.now();
     final isToday = _isSameDay(tanggal, now);

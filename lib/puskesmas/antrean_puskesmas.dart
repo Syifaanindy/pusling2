@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../models/pasien.dart';
+import '../services/pasien_service.dart';
 import 'dashboard_puskesmas.dart';
 import 'jadwal_puskesmas.dart';
 import 'profil_puskesmas.dart';
@@ -29,10 +30,7 @@ class _AntreanPuskesmasPageState extends State<AntreanPuskesmasPage> {
 
   Future<void> _updateStatusPasien(String docId, String statusBaru) async {
     try {
-      await FirebaseFirestore.instance
-          .collection('Pasien')
-          .doc(docId)
-          .update({'status': statusBaru});
+      await const PasienService().ubahStatus(docId, statusBaru);
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -126,12 +124,8 @@ class _AntreanPuskesmasPageState extends State<AntreanPuskesmasPage> {
                 const SizedBox(height: 8),
 
                 // DATA ASESMEN AWAL DARI KOLEKSI AsesmenAwal
-                FutureBuilder<QuerySnapshot>(
-                  future: FirebaseFirestore.instance
-                      .collection('AsesmenAwal')
-                      .where('idPasien', isEqualTo: docId)
-                      .limit(1)
-                      .get(),
+                FutureBuilder<Map<String, dynamic>?>(
+                  future: const PasienService().ambilAsesmenAwal(docId),
                   builder: (context, asesmenSnap) {
                     if (asesmenSnap.connectionState == ConnectionState.waiting) {
                       return const Padding(
@@ -143,13 +137,10 @@ class _AntreanPuskesmasPageState extends State<AntreanPuskesmasPage> {
                       );
                     }
 
-                    final docs = asesmenSnap.data?.docs ?? [];
-                    if (docs.isEmpty) {
+                    final asesmen = asesmenSnap.data;
+                    if (asesmen == null) {
                       return const SizedBox.shrink();
                     }
-
-                    final asesmen =
-                        docs.first.data() as Map<String, dynamic>? ?? {};
                     final bb = asesmen['bb'] ?? '-';
                     final tb = asesmen['tb'] ?? '-';
                     final td = asesmen['tekananDarah'] ?? '-';
@@ -312,20 +303,17 @@ class _AntreanPuskesmasPageState extends State<AntreanPuskesmasPage> {
     return Scaffold(
       backgroundColor: const Color(0xFFF7F9FC),
       body: SafeArea(
-        child: StreamBuilder<QuerySnapshot>(
-          stream: FirebaseFirestore.instance
-              .collection('Pasien')
-              .orderBy('createdAt', descending: true)
-              .snapshots(),
+        child: StreamBuilder<List<Pasien>>(
+          stream: const PasienService().dengarkanPasien(),
           builder: (context, snapshot) {
-            final allDocs = snapshot.data?.docs ?? [];
+            final allDocs = snapshot.data ?? [];
 
             int totalMenunggu = 0;
             int totalDiperiksa = 0;
             int totalSelesai = 0;
 
             for (final doc in allDocs) {
-              final data = doc.data() as Map<String, dynamic>? ?? {};
+              final data = doc.toMap();
               final st = (data['status'] ?? '').toString();
               if (st == 'Menunggu') {
                 totalMenunggu++;
@@ -338,7 +326,7 @@ class _AntreanPuskesmasPageState extends State<AntreanPuskesmasPage> {
 
             final query = _searchController.text.trim().toLowerCase();
             final filteredDocs = allDocs.where((doc) {
-              final data = doc.data() as Map<String, dynamic>? ?? {};
+              final data = doc.toMap();
               final nama = (data['nama'] ?? '').toString().toLowerCase();
               final nomor =
                   (data['nomorAntrean'] ?? '').toString().toLowerCase();
@@ -561,10 +549,10 @@ class _AntreanPuskesmasPageState extends State<AntreanPuskesmasPage> {
                   else
                     Column(
                       children: filteredDocs.map((doc) {
-                        final data = doc.data() as Map<String, dynamic>? ?? {};
+                        final data = doc.toMap();
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 12),
-                          child: _buildPasienCard(doc.id, data),
+                          child: _buildPasienCard(doc.idPasien, data),
                         );
                       }).toList(),
                     ),

@@ -1,21 +1,13 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:device_preview/device_preview.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'firebase_options.dart';
+
+import 'data/remote/dio_client.dart' show ApiException;
+import 'services/auth_service.dart';
+import 'services/layanan_service.dart';
+import 'services/pendaftaran_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  // Init Firebase (di web: DefaultFirebaseOptions.currentPlatform memilih config `web`).
-  // Dicek dulu supaya aman kalau file ini dibuka dari main.dart yang sudah init.
-  if (Firebase.apps.isEmpty) {
-    await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    );
-  }
 
   runApp(
     DevicePreview(
@@ -72,7 +64,7 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
 
   bool isReadOnly = false;
 
-  // True saat sedang menulis ke Firestore (cegah klik dobel -> data dobel)
+  // True saat sedang menulis ke server (cegah klik dobel -> data dobel)
   bool _isSaving = false;
 
   @override
@@ -110,26 +102,17 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
     );
   }
 
-  // Error Firebase ditampilkan sebagai dialog (bukan Snackbar yang hilang
-  // dalam beberapa detik) supaya kodenya selalu terbaca: permission-denied,
-  // unavailable, dll.
-  void _showFirebaseError(FirebaseException e) {
-    final projectId = Firebase.app().options.projectId;
-    debugPrint(
-      '[SIMPAN-FIREBASE] GAGAL project=$projectId code=${e.code} message=${e.message}',
-    );
+  // Error API ditampilkan sebagai dialog supaya pesannya selalu terbaca.
+  void _showApiError(ApiException e) {
+    debugPrint('[SIMPAN] GAGAL code=${e.kodeStatus} message=${e.pesan}');
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Gagal menyimpan'),
         content: Text(
-          'Kode: ${e.code}\n'
-          'Pesan: ${e.message ?? '-'}\n'
-          'Project tujuan: $projectId\n\n'
-          'Kalau kodenya permission-denied, biasanya penyebabnya: '
-          'belum login, atau Firestore Rules belum mengizinkan '
-          'tulis ke koleksi Pasien, Pendaftaran, Transaksi, AsesmenAwal, dan '
-          'Counters (penyimpan nomor urut idPasien).',
+          'Pesan: ${e.pesan}\n\n'
+          'Pastikan server API (backend) dan XAMPP/MySQL sudah berjalan, '
+          'lalu coba lagi.',
         ),
         actions: [
           TextButton(
@@ -207,18 +190,18 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
       return;
     }
 
-    // Tahap 1: kunci form untuk dicek kembali. Belum menulis ke Firebase.
+    // Tahap 1: kunci form untuk dicek kembali. Belum menulis ke server.
     setState(() {
       isReadOnly = true;
     });
   }
 
-  /// Tahap 2: tombol "Sudah Benar, Kirim" benar-benar menyimpan ke Firestore.
+  /// Tahap 2: tombol "Sudah Benar, Kirim" benar-benar menyimpan ke MySQL via API.
   /// Pasien + Pendaftaran + Transaksi + AsesmenAwal + counter idPasien
   /// ditulis dalam satu transaction (atomik): kalau salah satu gagal,
   /// semuanya dibatalkan, tidak ada data setengah dan nomor urut
   /// tidak terbuang.
-  Future<void> _simpanKeFirebase() async {
+  Future<void> _simpanKeServer() async {
     if (_isSaving) return;
 
     final error = _validasiForm();
@@ -230,10 +213,9 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
 
     setState(() => _isSaving = true);
     try {
-      // idUser = petugas yang sedang login. Wajib ada, kalau null berarti
-      // sesi habis / belum login (misal halaman dibuka langsung tanpa login).
-      final currentUser = FirebaseAuth.instance.currentUser;
-      if (currentUser == null) {
+      // idUser = petugas yang sedang login (sesi SQLite/AuthService).
+      final pengguna = AuthService.instance.pengguna;
+      if (pengguna == null) {
         _showError('Sesi login habis. Silakan login ulang sebagai petugas.');
         setState(() {
           _isSaving = false;
@@ -241,203 +223,50 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
         });
         return;
       }
-      final idUserLogin = currentUser.uid;
-
-      final db = FirebaseFirestore.instance;
-      final projectId = Firebase.app().options.projectId;
-      final platform = kIsWeb ? 'web' : defaultTargetPlatform.name;
-      debugPrint(
-        '[SIMPAN-FIREBASE] mulai platform=$platform project=$projectId',
-      );
-
-      final pendaftaranRef = db.collection('Pendaftaran').doc();
-      final asesmenRef = db.collection('AsesmenAwal').doc();
-      final transaksiRef = db.collection('Transaksi').doc();
-
-      // totalBiaya = jumlah hargaLayanan yang dicentang di tahap 3.
-      // Diambil dari server supaya tidak mengandalkan hitungan di UI.
-      int totalBiaya = 0;
-      if (selectedLayananIds.isNotEmpty) {
-        for (final id in selectedLayananIds) {
-          final layananSnap =
-              await db.collection('Layanan').doc(id).get();
-          final data = layananSnap.data();
-          if (data != null) {
-            totalBiaya += _parseHarga(data['hargaLayanan']);
-          }
-        }
-      }
 
       final sistolik = int.parse(sistolikController.text.trim());
       final diastolik = int.parse(diastolikController.text.trim());
 
-      // Nomor antrean hari ini: A-001, A-002, dst.
-      // berdasarkan jumlah dokumen Pasien yang dibuat hari ini.
-      final now = DateTime.now();
-      final awalHari =
-          Timestamp.fromDate(DateTime(now.year, now.month, now.day));
-      final pasienHariIni = await db
-          .collection('Pasien')
-          .where('createdAt', isGreaterThanOrEqualTo: awalHari)
-          .get();
-      final nomorAntrean =
-          'A-${(pasienHariIni.size + 1).toString().padLeft(3, '0')}';
-
-      // idPasien berurutan: P00001, P00002, dst.
-      // Nomornya diambil dari dokumen counter Counters/pasien (field
-      // lastNumber) di dalam transaction di bawah, BUKAN dari hitung jumlah
-      // dokumen Pasien: cara hitung jumlah bisa memberi nomor yang sama
-      // kalau dua pendaftaran berjalan bersamaan, dan bisa memakai ulang
-      // nomor pasien yang sudah dihapus.
-      final counterRef = db.collection('Counters').doc('pasien');
-
-      // Nilai awal counter kalau dokumen counter-nya belum ada (pertama
-      // kali fitur ini dipakai): jumlah pasien yang sudah ada, supaya
-      // nomornya nyambung. Setelah transaction pertama berhasil, angka di
-      // dokumen counter yang dipakai, jadi blok pembacaan jumlah ini
-      // hanya jalan sekali saja.
-      var seedCounter = 0;
-      if (!(await counterRef.get()).exists) {
-        seedCounter = (await db.collection('Pasien').get()).size;
-      }
-
-      // Diisi di dalam transaction. Transaction bisa dijalankan ulang
-      // oleh Firestore kalau ada contention, jadi nilai yang terpakai
-      // adalah nilai dari percobaan terakhir yang berhasil commit.
-      late String idPasien;
-      late DocumentReference<Map<String, dynamic>> pasienRef;
-
-      await db.runTransaction((txn) async {
-        final counterSnap = await txn.get(counterRef);
-        final lastNumber =
-            (counterSnap.data()?['lastNumber'] as num?)?.toInt() ??
-                seedCounter;
-
-        var nomorPasien = lastNumber + 1;
-        var calonIdPasien =
-            'P${nomorPasien.toString().padLeft(5, '0')}';
-        var calonRef = db.collection('Pasien').doc(calonIdPasien);
-
-        // Jaga-jaga kalau counter pernah di-reset manual dan nomor itu
-        // sudah dipakai pasien lain: cari nomor kosong berikutnya.
-        while ((await txn.get(calonRef)).exists) {
-          nomorPasien++;
-          calonIdPasien =
-              'P${nomorPasien.toString().padLeft(5, '0')}';
-          calonRef = db.collection('Pasien').doc(calonIdPasien);
-        }
-
-        idPasien = calonIdPasien;
-        pasienRef = calonRef;
-
-        // Simpan nomor yang dipakai supaya pendaftaran berikutnya
-        // mendapat nomor sesudahnya.
-        txn.set(counterRef, {
-          'lastNumber': nomorPasien,
-          'updatedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
-
-        // Koleksi Pasien — document ID sekaligus field-nya "P00001", dst.
-        // Keduanya harus sama karena halaman dokter/resep membuka pasien
-        // dengan .doc(idPasien).
-        txn.set(pasienRef, {
-          'idPasien': idPasien,
-          'nik': nikController.text.trim().replaceAll(' ', ''),
-          'nama': namaController.text.trim(),
-          'statusBPJS': selectedPembayaran,
-          'umur': int.parse(usiaController.text.trim()),
-          'kategoriPasien': selectedKategori,
-          'nomorAntrean': nomorAntrean,
-          'status': 'Menunggu',
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-
-        // Koleksi Pendaftaran — jembatan Pasien ↔ Jadwal/Pelayanan.
-        // idPelayanan berisi ARRAY id dokumen Layanan yang dicentang di
-        // tahap 3 (boleh kosong = []). idUser = UID petugas yang login.
-        // idJadwal masih null sampai ada pilihan jadwal di form lain.
-        // Field idBiaya sudah tidak dipakai lagi, jadi tidak disimpan.
-        txn.set(pendaftaranRef, {
-          'idPendaftaran': pendaftaranRef.id,
-          'idPasien': idPasien,
-          'idJadwal': null,
-          'idUser': idUserLogin,
-          'idPelayanan': selectedLayananIds.toList(),
-          'waktuDaftar': FieldValue.serverTimestamp(),
-        });
-
-        // Koleksi Transaksi — dibuat otomatis sekali per Pendaftaran.
-        // idTransaksi = id dokumennya sendiri.
-        // idUser = UID petugas yang login (sama seperti di Pendaftaran).
-        // totalBiaya = jumlah hargaLayanan yang dipilih di tahap 3.
-        txn.set(transaksiRef, {
-          'idTransaksi': transaksiRef.id,
-          'idPendaftaran': pendaftaranRef.id,
-          'idUser': idUserLogin,
-          'totalBiaya': totalBiaya,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-
-        // Koleksi AsesmenAwal (idPendaftaran = id dokumen Pendaftaran di atas).
-        // tekananDarah disimpan sebagai string "sistolik/diastolik",
-        // mis: "120/80".
-        txn.set(asesmenRef, {
-          'idAsesmen': asesmenRef.id,
-          'idPendaftaran': pendaftaranRef.id,
-          'idPasien': idPasien,
-          'bb': _parseDouble(bbController.text),
-          'tb': _parseDouble(tbController.text),
-          'tekananDarah': '$sistolik/$diastolik',
-          'catatanAwal': catatanController.text.trim(),
-          'createdAt': FieldValue.serverTimestamp(),
-        });
+      // Transaksi pendaftaran penuh di server MySQL (backend):
+      // counter idPasien, nomor antrean, total biaya, dan tulisan
+      // Pasien+Pendaftaran+Transaksi+AsesmenAwal dibuat atomik di sana.
+      final hasil = await const PendaftaranService().buat({
+        'nik': nikController.text.trim().replaceAll(' ', ''),
+        'nama': namaController.text.trim(),
+        'umur': int.parse(usiaController.text.trim()),
+        'kategoriPasien': selectedKategori,
+        'statusBPJS': selectedPembayaran,
+        'layananIds': selectedLayananIds.map(int.parse).toList(),
+        'idUser': pengguna.idPengguna,
+        'idJadwal': null,
+        'bb': _parseDouble(bbController.text),
+        'tb': _parseDouble(tbController.text),
+        'tekananDarah': '$sistolik/$diastolik',
+        'catatanAwal': catatanController.text.trim(),
       });
-      debugPrint(
-        '[SIMPAN-FIREBASE] commit berhasil project=$projectId '
-        'idPasien=${pasienRef.id} idPendaftaran=${pendaftaranRef.id} '
-        'idTransaksi=${transaksiRef.id} totalBiaya=$totalBiaya '
-        'nomorAntrean=$nomorAntrean',
-      );
 
-      // Baca balik langsung dari server: memastikan dokumen benar-benar
-      // sudah ada di Firestore project ini, bukan hanya tersimpan lokal.
-      String statusVerifikasi;
-      try {
-        final cekPasien = await pasienRef.get(
-          const GetOptions(source: Source.server),
-        );
-        final cekDaftar = await pendaftaranRef.get(
-          const GetOptions(source: Source.server),
-        );
-        final cekTransaksi = await transaksiRef.get(
-          const GetOptions(source: Source.server),
-        );
-        statusVerifikasi =
-            (cekPasien.exists && cekDaftar.exists && cekTransaksi.exists)
-                ? 'Terverifikasi di server: ADA (Pasien + Pendaftaran + Transaksi)'
-                : 'Terverifikasi di server: TIDAK ADA';
-        debugPrint('[SIMPAN-FIREBASE] $statusVerifikasi');
-      } on FirebaseException catch (e) {
-        statusVerifikasi =
-            'Verifikasi server gagal (${e.code}), commit tetap dilaporkan berhasil';
-        debugPrint('[SIMPAN-FIREBASE] verifikasi gagal: ${e.code}');
-      }
+      debugPrint(
+        '[SIMPAN] berhasil idPasien=${hasil['idPasien']} '
+        'idPendaftaran=${hasil['idPendaftaran']} '
+        'totalBiaya=${hasil['totalBiaya']} nomorAntrean=${hasil['nomorAntrean']}',
+      );
 
       if (!mounted) return;
 
-      // Langsung notifikasi sukses + balik ke home, tanpa popup OK.
       final namaTersimpan = namaController.text.trim();
+      final nomorAntrean = hasil['nomorAntrean']?.toString() ?? '-';
+      final totalBiaya = (hasil['totalBiaya'] as num?)?.toInt() ?? 0;
       _showSuccess(
-        'Pasien $namaTersimpan tersimpan • Antrean $nomorAntrean • '
+        'Pasien $namaTersimpan tersimpan \u2022 Antrean $nomorAntrean \u2022 '
         '${_formatRupiah(totalBiaya)}',
       );
 
       if (!mounted) return;
       Navigator.pop(context);
       return;
-    } on FirebaseException catch (e) {
+    } on ApiException catch (e) {
       if (!mounted) return;
-      _showFirebaseError(e);
+      _showApiError(e);
     } catch (e) {
       if (!mounted) return;
       _showError('Terjadi kesalahan saat menyimpan: $e');
@@ -641,10 +470,10 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                     _buildSectionHeader('3', 'Layanan', 'Pilih layanan tambahan, boleh lebih dari satu'),
                     const SizedBox(height: 16),
 
-                    StreamBuilder<QuerySnapshot>(
-                      stream: FirebaseFirestore.instance
-                          .collection('Layanan')
-                          .snapshots(),
+                    StreamBuilder<List<Map<String, dynamic>>>(
+                      stream: Stream.fromFuture(
+                        const LayananService().daftar(),
+                      ),
                       builder: (context, snapshot) {
                         if (snapshot.connectionState ==
                             ConnectionState.waiting) {
@@ -672,7 +501,7 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                           );
                         }
 
-                        final docs = snapshot.data?.docs ?? [];
+                        final docs = snapshot.data ?? [];
                         if (docs.isEmpty) {
                           return Container(
                             padding: const EdgeInsets.all(16),
@@ -694,11 +523,10 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                         // yang disimpan ke Pendaftaran tetap array id-nya).
                         int totalHarga = 0;
                         for (final d in docs) {
-                          if (selectedLayananIds.contains(d.id)) {
-                            final data =
-                                d.data() as Map<String, dynamic>? ?? {};
-                            totalHarga +=
-                                _parseHarga(data['hargaLayanan']);
+                          if (selectedLayananIds.contains(
+                            d['idLayanan'].toString(),
+                          )) {
+                            totalHarga += _parseHarga(d['hargaLayanan']);
                           }
                         }
 
@@ -722,17 +550,16 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                                   color: Color(0xFFF1F5F9),
                                 ),
                                 itemBuilder: (context, index) {
-                                  final doc = docs[index];
-                                  final data = doc.data()
-                                          as Map<String, dynamic>? ??
-                                      {};
+                                  final data = docs[index];
+                                  final docId =
+                                      data['idLayanan'].toString();
                                   final nama =
                                       (data['namaLayanan'] ?? '-')
                                           .toString();
                                   final harga = _parseHarga(
                                       data['hargaLayanan']);
                                   final checked = selectedLayananIds
-                                      .contains(doc.id);
+                                      .contains(docId);
 
                                   return CheckboxListTile(
                                     value: checked,
@@ -742,10 +569,10 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                                             setState(() {
                                               if (val == true) {
                                                 selectedLayananIds
-                                                    .add(doc.id);
+                                                    .add(docId);
                                               } else {
                                                 selectedLayananIds
-                                                    .remove(doc.id);
+                                                    .remove(docId);
                                               }
                                             });
                                           },
@@ -879,7 +706,7 @@ class _RegistrasiScreenState extends State<RegistrasiScreen> {
                           Expanded(
                             flex: 2,
                             child: ElevatedButton(
-                              onPressed: _isSaving ? null : _simpanKeFirebase,
+                              onPressed: _isSaving ? null : _simpanKeServer,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: const Color(0xFF007CBA),
                                 padding: const EdgeInsets.symmetric(vertical: 14),

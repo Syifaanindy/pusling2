@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:device_preview/device_preview.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'dart:async';
 import 'dashboard.dart';
 import 'editPendaftar.dart';
+import 'services/api_service.dart';
+import 'services/obat_service.dart';
+import 'services/pasien_service.dart';
+import 'services/resep_service.dart';
 import 'apoteker/dashboard_apoteker.dart';
 import 'apoteker/detail_resep_sheet.dart';
 
@@ -27,9 +30,9 @@ class PuslingApp extends StatelessWidget {
 
 class Pasien {
   final String docId; // document ID di koleksi Pasien (untuk update status/edit)
-  final String nomor; // <- nomorAntrean di Firestore (mis: "A-001")
+  final String nomor; // <- nomorAntrean di MySQL (mis: "A-001")
   String nama; // <- nama
-  String umur; // <- umur (int di Firestore) ditampilkan "24 th"
+  String umur; // <- umur (int di MySQL) ditampilkan "24 th"
   String keterangan; // <- kategoriPasien ("Dewasa", "Lansia", ...)
   String status; // <- status ("Menunggu", "Diperiksa", "Selesai", ...)
 
@@ -42,27 +45,7 @@ class Pasien {
     required this.status,
   });
 
-  /// Mapping 1:1 dari dokumen Firestore koleksi `Pasien` ke model UI.
-  /// Field Firestore: createdAt, idPasien, kategoriPasien, nama, nik,
-  /// nomorAntrean, status, statusBPJS, umur
-  factory Pasien.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>? ?? {};
-    final umurRaw = data['umur'];
-    final umurStr = umurRaw is int
-        ? '$umurRaw th'
-        : umurRaw is String
-            ? (umurRaw.contains('th') ? umurRaw : '$umurRaw th')
-            : '-';
 
-    return Pasien(
-      docId: doc.id,
-      nomor: (data['nomorAntrean'] ?? '').toString(),
-      nama: (data['nama'] ?? '').toString(),
-      umur: umurStr,
-      keterangan: (data['kategoriPasien'] ?? '-').toString(),
-      status: (data['status'] ?? '-').toString(),
-    );
-  }
 }
 
 class AntreanPasienPage extends StatefulWidget {
@@ -92,12 +75,13 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
   int halamanAktif = 1;
   int nomorAntreanBerikutnya = 1;
 
-  // Data asli dari Firestore koleksi `Pasien` (realtime).
+  // Data asli dari API MySQL tabel `pasien` (polling).
   // UI di bawah TIDAK diubah — hanya sumber datanya yang diganti.
   List<Pasien> daftarPasien = [];
   bool sedangMemuat = true;
   String? pesanError;
-  StreamSubscription<QuerySnapshot>? _langgananPasien;
+  StreamSubscription<dynamic>? _langgananPasien;
+  final PasienService _pasienService = const PasienService();
 
   @override
   void initState() {
@@ -108,14 +92,21 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
   /// Dengarkan koleksi `Pasien` secara realtime, urut waktu kedatangan
   /// (createdAt terbaru dulu, sama seperti dummy A-021 -> A-017).
   void _dengarkanPasien() {
-    _langgananPasien = FirebaseFirestore.instance
-        .collection('Pasien')
-        .orderBy('createdAt', descending: true)
-        .snapshots()
-        .listen(
-      (snapshot) {
-        final data = snapshot.docs
-            .map((doc) => Pasien.fromFirestore(doc))
+    // Stream dari PasienService (polling API + cache SQLite).
+    // Model di sini kelas Pasien lokal (UI), dipetakan dari model service.
+    _langgananPasien = _pasienService.dengarkanPasien().listen(
+      (daftarModel) {
+        final data = daftarModel
+            .map(
+              (p) => Pasien(
+                docId: p.idPasien,
+                nomor: p.nomorAntrean,
+                nama: p.nama,
+                umur: p.umurTampil,
+                keterangan: p.kategoriPasien ?? '-',
+                status: p.status,
+              ),
+            )
             .where((p) => p.nomor.isNotEmpty)
             .toList();
         if (!mounted) return;
@@ -487,11 +478,8 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
 
     final pasien = daftarPasien[indeks];
     try {
-      // Update status di Firestore — UI otomatis refresh via stream.
-      await FirebaseFirestore.instance
-          .collection('Pasien')
-          .doc(pasien.docId)
-          .update({'status': 'Diperiksa'});
+      // Update status di MySQL via API — UI refresh via polling stream.
+      await _pasienService.ubahStatus(pasien.docId, 'Diperiksa');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -511,7 +499,7 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
   }
 
   Widget _buildDaftarAntrean() {
-    // Tiga state dari Firestore: loading / error / data (filter tetap sama).
+    // Tiga state dari stream: loading / error / data (filter tetap sama).
     if (sedangMemuat) {
       return Container(
         padding: const EdgeInsets.all(28),
@@ -863,199 +851,97 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
   }
 
   Future<void> _verifikasiDanKurangiStok({
-    required QueryDocumentSnapshot<Map<String, dynamic>> resepDoc,
+    required Map<String, dynamic> resep,
     required List<dynamic> daftarObat,
     required String idJadwal,
   }) async {
-    final firestore = FirebaseFirestore.instance;
-
     if (idJadwal.trim().isEmpty) {
       throw Exception('ID jadwal resep tidak ditemukan.');
     }
 
-    // Menampung dokumen stok dan jumlah obat yang harus dikurangi.
-    final Map<String, Map<String, dynamic>> stokPerDokumen = {};
+    final idResep = int.tryParse((resep['idResep'] ?? '').toString());
+    if (idResep == null) {
+      throw Exception('Data resep tidak ditemukan.');
+    }
+    final statusResep = (resep['statusResep'] ?? '').toString();
+    if (statusResep.toLowerCase() != 'menunggu') {
+      throw Exception('Resep sudah pernah diverifikasi.');
+    }
 
-    // Cari dokumen Obat dan StokObat untuk setiap obat resep.
+    // Cari obat (id + stok tersedia) berdasarkan kode KFA lewat API.
+    final semuaObat = await const ObatService().daftar();
+    final obatPerKode = {
+      for (final o in semuaObat) o.kodeKFA: o,
+    };
+
+    // Gabungkan jumlah per obat, periksa semua stok sebelum mengubah apa pun.
+    final jumlahPerObat = <String, int>{};
     for (final item in daftarObat) {
       final obat = Map<String, dynamic>.from(item as Map);
-
       final kodeKFA = (obat['kodeKFA'] ?? '').toString().trim();
       final namaObat = (obat['nama'] ?? 'Obat').toString();
       final jumlah = (obat['jumlah'] as num?)?.toInt() ?? 0;
-
       if (kodeKFA.isEmpty || jumlah <= 0) {
         throw Exception('Data obat $namaObat tidak valid.');
       }
-
-      // Cari obat berdasarkan kode KFA.
-      final obatSnapshot = await firestore
-          .collection('Obat')
-          .where('kodeKFA', isEqualTo: kodeKFA)
-          .limit(1)
-          .get();
-
-      if (obatSnapshot.docs.isEmpty) {
+      final ditemukan = obatPerKode[kodeKFA];
+      if (ditemukan == null) {
         throw Exception('Data obat $namaObat tidak ditemukan.');
       }
+      jumlahPerObat[kodeKFA] = (jumlahPerObat[kodeKFA] ?? 0) + jumlah;
+    }
 
-      final idObat = obatSnapshot.docs.first.id;
-
-      // Cari stok berdasarkan ID obat dan ID jadwal.
-      final stokSnapshot = await firestore
-          .collection('StokObat')
-          .where('idObat', isEqualTo: idObat)
-          .where('idJadwal', isEqualTo: idJadwal)
-          .limit(1)
-          .get();
-
-      if (stokSnapshot.docs.isEmpty) {
-        throw Exception('Data stok $namaObat tidak ditemukan.');
-      }
-
-      final stokDoc = stokSnapshot.docs.first;
-
-      // Jika obat yang sama muncul lebih dari sekali, jumlahnya digabung.
-      if (stokPerDokumen.containsKey(stokDoc.id)) {
-        stokPerDokumen[stokDoc.id]!['jumlah'] += jumlah;
-      } else {
-        stokPerDokumen[stokDoc.id] = {
-          'ref': stokDoc.reference,
-          'jumlah': jumlah,
-          'nama': namaObat,
-        };
+    for (final entry in jumlahPerObat.entries) {
+      final obat = obatPerKode[entry.key]!;
+      if (obat.stokSekarang < entry.value) {
+        throw Exception(
+          'Stok ${obat.nama} tidak cukup. '
+          'Tersedia: ${obat.stokSekarang}, dibutuhkan: ${entry.value}.',
+        );
       }
     }
 
-    final resepRef = firestore.collection('Resep').doc(resepDoc.id);
-
-    // Semua pemeriksaan dan pengurangan dilakukan secara atomik.
-    await firestore.runTransaction((transaction) async {
-      final resepSekarang = await transaction.get(resepRef);
-
-      if (!resepSekarang.exists) {
-        throw Exception('Data resep tidak ditemukan.');
-      }
-
-      final statusResep =
-          resepSekarang.data()?['statusResep']?.toString();
-
-      if (statusResep != 'Menunggu') {
-        throw Exception('Resep sudah pernah diverifikasi.');
-      }
-
-      // Baca seluruh dokumen stok terlebih dahulu.
-      final Map<String, DocumentSnapshot<Map<String, dynamic>>> dataStok = {};
-
-      for (final entry in stokPerDokumen.entries) {
-        final ref = entry.value['ref']
-            as DocumentReference<Map<String, dynamic>>;
-
-        dataStok[entry.key] = await transaction.get(ref);
-      }
-
-      // Periksa semua stok sebelum melakukan perubahan.
-      for (final entry in stokPerDokumen.entries) {
-        final stokDoc = dataStok[entry.key]!;
-
-        if (!stokDoc.exists) {
-          throw Exception('Dokumen stok ${entry.value['nama']} tidak ditemukan.');
-        }
-
-        final stokSekarang =
-            (stokDoc.data()?['stokAkhir'] as num?)?.toInt() ?? 0;
-
-        final jumlahDiminta = entry.value['jumlah'] as int;
-        final namaObat = entry.value['nama'] as String;
-
-        if (stokSekarang < jumlahDiminta) {
-          throw Exception(
-            'Stok $namaObat tidak cukup. '
-            'Tersedia: $stokSekarang, dibutuhkan: $jumlahDiminta.',
-          );
-        }
-      }
-
-      // Jika semua stok cukup, kurangi seluruh stok.
-      for (final entry in stokPerDokumen.entries) {
-        final ref = entry.value['ref']
-            as DocumentReference<Map<String, dynamic>>;
-
-        final jumlah = entry.value['jumlah'] as int;
-
-        transaction.update(ref, {
-          'stokAkhir': FieldValue.increment(-jumlah),
-        });
-      }
-
-      // Ubah status resep setelah semua stok berhasil diperiksa.
-      transaction.update(resepRef, {
-        'statusResep': 'Selesai',
-        'updatedAt': FieldValue.serverTimestamp(),
+    // Semua stok cukup: kurangi stok lewat API, lalu selesaikan resep.
+    for (final entry in jumlahPerObat.entries) {
+      final obat = obatPerKode[entry.key]!;
+      await const ObatService().ubah(int.parse(obat.idObat!), {
+        'stokAkhir': obat.stokSekarang - entry.value,
       });
-    });
+    }
+    await const ResepService().ubahStatus(idResep, 'Selesai');
   }
-  
+
   Future<void> _tampilkanDetailResepApoteker(Pasien pasien) async {
     try {
-      // Debug nomor antrean pasien.
       debugPrint('NOMOR ANTREAN PASIEN: ${pasien.nomor}');
 
-      // Ambil semua dokumen resep untuk pengecekan.
-      final semuaResep = await FirebaseFirestore.instance
-          .collection('Resep')
-          .get();
-
-      debugPrint('JUMLAH DOKUMEN RESEP: ${semuaResep.docs.length}');
-
-      for (var doc in semuaResep.docs) {
-        debugPrint('ID RESEP: ${doc.id}');
-        debugPrint('DATA RESEP: ${doc.data()}');
-      }
-
-      // Cari resep berdasarkan nomor antrean pasien.
-      final snapshot = await FirebaseFirestore.instance
-          .collection('Resep')
-          .where('nomorAntrean', isEqualTo: pasien.nomor)
-          .get();
+      // Resep untuk nomor antrean pasien ini (terbaru dulu dari server).
+      final semuaResep = await const ResepService().daftar();
+      final daftarResep = semuaResep
+          .where((r) => (r['nomorAntrean'] ?? '').toString() == pasien.nomor)
+          .toList();
 
       if (!mounted) return;
 
-      if (snapshot.docs.isEmpty) {
+      if (daftarResep.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Resep ${pasien.nama} belum ditemukan.'),
-          ),
+          SnackBar(content: Text('Resep ${pasien.nama} belum ditemukan.')),
         );
         return;
       }
 
-      // Ambil resep terbaru.
-      final daftarResep = snapshot.docs.toList();
+      final resep = daftarResep.first;
 
-      daftarResep.sort((a, b) {
-        final waktuA = a.data()['createdAt'] as Timestamp?;
-        final waktuB = b.data()['createdAt'] as Timestamp?;
-
-        return (waktuB?.millisecondsSinceEpoch ?? 0)
-            .compareTo(waktuA?.millisecondsSinceEpoch ?? 0);
-      });
-
-      final resepDoc = daftarResep.first;
-      final resep = resepDoc.data();
-
-      final String idDokter = (resep['idDokter'] ?? '').toString();
+      final idDokter = int.tryParse((resep['idDokter'] ?? '').toString());
       String namaDokter = '-';
-
-      // Ambil nama dokter dari Users.
-      if (idDokter.isNotEmpty) {
-        final dokterDoc = await FirebaseFirestore.instance
-            .collection('Users')
-            .doc(idDokter)
-            .get();
-
-        if (dokterDoc.exists) {
-          namaDokter = (dokterDoc.data()?['nama'] ?? '-').toString();
+      if (idDokter != null) {
+        try {
+          final dokterJson = await ApiService.panggil(
+            (api) => api.ambilPengguna(idDokter),
+          );
+          namaDokter = (dokterJson['nama'] ?? '-').toString();
+        } catch (e) {
+          debugPrint('Gagal mengambil nama dokter: $e');
         }
       }
 
@@ -1064,14 +950,6 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
       final List<dynamic> daftarObat =
           (resep['obatList'] as List<dynamic>?) ?? [];
 
-      debugPrint('========== RESEP FIRESTORE ==========');
-      debugPrint('NOMOR ANTREAN: ${pasien.nomor}');
-      debugPrint('ID RESEP: ${resepDoc.id}');
-      debugPrint('ID JADWAL: ${resep['idJadwal']}');
-      debugPrint('JUMLAH OBAT: ${daftarObat.length}');
-      debugPrint('DATA OBAT: $daftarObat');
-      debugPrint('=====================================');
-
       showDetailResepModal(
         context,
         pasien: {
@@ -1079,7 +957,7 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
           'nama': pasien.nama,
           'umur': pasien.umur,
           'kategori': pasien.keterangan,
-          'nomorResep': resep['idResep'] ?? resepDoc.id,
+          'nomorResep': resep['idResep'],
           'dokter': namaDokter,
           'diagnosis': resep['catatan'] ?? '-',
           'idJadwal': resep['idJadwal'],
@@ -1088,7 +966,7 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
         onVerifikasi: () async {
           try {
             await _verifikasiDanKurangiStok(
-              resepDoc: resepDoc,
+              resep: resep,
               daftarObat: daftarObat,
               idJadwal: (resep['idJadwal'] ?? '').toString(),
             );
@@ -1104,9 +982,7 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
             if (!mounted) return;
 
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Gagal verifikasi: $e'),
-              ),
+              SnackBar(content: Text('Gagal verifikasi: $e')),
             );
           }
         },
@@ -1119,7 +995,6 @@ class _AntreanPasienPageState extends State<AntreanPasienPage> {
       );
     }
   }
-
 
   Widget _buildBottomNavigation() {
     final menu = [

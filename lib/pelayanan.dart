@@ -1,6 +1,7 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+
+import 'services/layanan_service.dart';
 
 class BiayaLayananPage extends StatefulWidget {
   const BiayaLayananPage({Key? key}) : super(key: key);
@@ -10,9 +11,15 @@ class BiayaLayananPage extends StatefulWidget {
 }
 
 class _BiayaLayananPageState extends State<BiayaLayananPage> {
-  // REFERENSI COLLECTION FIRESTORE
-  final CollectionReference layananRef =
-      FirebaseFirestore.instance.collection('Layanan');
+  final LayananService _layananService = const LayananService();
+
+  // Polling berkala ke API MySQL.
+  late final Stream<List<Map<String, dynamic>>> _layananStream = () async* {
+    yield await _layananService.daftar();
+    yield* Stream.periodic(
+      const Duration(seconds: 8),
+    ).asyncMap((_) => _layananService.daftar());
+  }();
 
   // CONTROLLER FORM
   final TextEditingController namaController = TextEditingController();
@@ -53,12 +60,12 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
     );
   }
 
-  // FORM TAMBAH DAN EDIT LAYANAN (TERHUBUNG FIRESTORE)
-  void tampilkanForm({DocumentSnapshot? doc}) {
+  // FORM TAMBAH DAN EDIT LAYANAN (TERHUBUNG API MYSQL)
+  void tampilkanForm({Map<String, dynamic>? doc}) {
     bool sedangEdit = doc != null;
 
     if (sedangEdit) {
-      final data = doc.data() as Map<String, dynamic>? ?? {};
+      final data = doc;
       namaController.text = (data['namaLayanan'] ?? '').toString();
       hargaController.text = _parseHarga(data['hargaLayanan']).toString();
     } else {
@@ -73,7 +80,7 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (dialogContext, setDialogState) {
-            Future<void> simpanKeFirestore() async {
+            Future<void> simpan() async {
               String nama = namaController.text.trim();
               int? harga = int.tryParse(
                 hargaController.text.trim(),
@@ -91,19 +98,14 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
 
               try {
                 if (sedangEdit) {
-                  // UPDATE DATA DI FIRESTORE
-                  await doc.reference.update({
-                    'namaLayanan': nama,
-                    'hargaLayanan': harga,
-                    'updatedAt': FieldValue.serverTimestamp(),
-                  });
+                  await _layananService.ubah(
+                    (doc['idLayanan'] as num).toInt(),
+                    {'namaLayanan': nama, 'hargaLayanan': harga},
+                  );
                 } else {
-                  // TAMBAH DATA KE FIRESTORE
-                  await layananRef.add({
+                  await _layananService.buat({
                     'namaLayanan': nama,
                     'hargaLayanan': harga,
-                    'createdAt': FieldValue.serverTimestamp(),
-                    'updatedAt': FieldValue.serverTimestamp(),
                   });
                 }
 
@@ -186,7 +188,7 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
                     backgroundColor: const Color(0xFF176EB0),
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: _isSaving ? null : simpanKeFirestore,
+                  onPressed: _isSaving ? null : simpan,
                   child: _isSaving
                       ? const SizedBox(
                           width: 18,
@@ -208,9 +210,9 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
     );
   }
 
-  // KONFIRMASI HAPUS LAYANAN (DARI FIRESTORE)
-  void konfirmasiHapus(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>? ?? {};
+  // KONFIRMASI HAPUS LAYANAN
+  void konfirmasiHapus(Map<String, dynamic> doc) {
+    final data = doc;
     final nama = (data['namaLayanan'] ?? '-').toString();
 
     showDialog(
@@ -241,7 +243,7 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
               ),
               onPressed: () async {
                 try {
-                  await doc.reference.delete();
+                  await _layananService.hapus((doc['idLayanan'] as num).toInt());
                   if (dialogContext.mounted) Navigator.pop(dialogContext);
                   _showMessage('Layanan berhasil dihapus.');
                 } catch (e) {
@@ -288,10 +290,10 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // JUDUL DAN JUMLAH LAYANAN
-            StreamBuilder<QuerySnapshot>(
-              stream: layananRef.snapshots(),
+            StreamBuilder<List<Map<String, dynamic>>>(
+              stream: _layananStream,
               builder: (context, snapshot) {
-                final jumlah = snapshot.hasData ? snapshot.data!.docs.length : 0;
+                final jumlah = snapshot.hasData ? snapshot.data!.length : 0;
                 return Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -338,10 +340,10 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
 
             const SizedBox(height: 20),
 
-            // DAFTAR LAYANAN DARI FIRESTORE (REALTIME)
+            // DAFTAR LAYANAN DARI API (polling)
             Expanded(
-              child: StreamBuilder<QuerySnapshot>(
-                stream: layananRef.snapshots(),
+              child: StreamBuilder<List<Map<String, dynamic>>>(
+                stream: _layananStream,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting) {
                     return const Center(
@@ -372,7 +374,7 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
                     );
                   }
 
-                  final docs = snapshot.data?.docs ?? [];
+                  final docs = snapshot.data ?? [];
 
                   if (docs.isEmpty) {
                     return const Center(
@@ -389,8 +391,7 @@ class _BiayaLayananPageState extends State<BiayaLayananPage> {
                     itemCount: docs.length,
                     itemBuilder: (context, index) {
                       final doc = docs[index];
-                      final data =
-                          doc.data() as Map<String, dynamic>? ?? {};
+                      final data = doc;
                       final namaLayanan =
                           (data['namaLayanan'] ?? '-').toString();
                       final hargaLayanan = _parseHarga(

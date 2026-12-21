@@ -1,20 +1,22 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:device_preview/device_preview.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'firebase_options.dart';
+import 'config/app_config.dart';
 import 'login.dart';
+import 'services/auth_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  // READ penyimpanan internal: memuat sesi dari SQLite sebelum aplikasi
+  // tampil (pola sama seperti embim_apps), supaya pengguna tetap masuk
+  // saat aplikasi dibuka lagi.
+  await AuthService.instance.muatSesi();
 
   runApp(
     DevicePreview(
-      enabled: true,
+      enabled: !kReleaseMode,
       builder: (context) => const PuslingPlusApp(),
     ),
   );
@@ -55,11 +57,9 @@ class PuslingPlusApp extends StatelessWidget {
       },
       theme: ThemeData(
         useMaterial3: true,
-        scaffoldBackgroundColor: Colors.white,
+        scaffoldBackgroundColor: AppConfig.backgroundColor,
         textTheme: GoogleFonts.interTextTheme(),
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF1689D3),
-        ),
+        colorScheme: ColorScheme.fromSeed(seedColor: AppConfig.primaryColor),
       ),
       home: const LoginPage(),
     );

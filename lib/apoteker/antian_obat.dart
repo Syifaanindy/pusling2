@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../antrean.dart';
 import '../apoteker/manajemenObat.dart';
-import '../main.dart';
+import '../login.dart';
 import 'detail_resep_sheet.dart';
 
 class DashboardApoteker extends StatelessWidget {

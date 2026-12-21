@@ -1,7 +1,8 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../data/remote/dio_client.dart' show ApiException;
 import '../models/pasien.dart';
+import '../services/auth_service.dart';
+import '../services/resep_service.dart';
 
 class RekamMedisPage extends StatefulWidget {
   final Pasien pasien;
@@ -22,12 +23,9 @@ class _RekamMedisPageState extends State<RekamMedisPage> {
   final TextEditingController terapiController = TextEditingController();
   final TextEditingController catatanController = TextEditingController();
 
-  final CollectionReference _rekamMedisRef =
-      FirebaseFirestore.instance.collection('RekamMedis');
-  final CollectionReference _pasienRef =
-      FirebaseFirestore.instance.collection('Pasien');
+  final ResepService _resepService = const ResepService();
 
-  String? _existingDocId;
+  int? _existingDocId;
   bool _isLoading = true;
   bool _isSaving = false;
 
@@ -65,19 +63,18 @@ class _RekamMedisPageState extends State<RekamMedisPage> {
   // READ: Muat data rekam medis pasien jika sudah pernah dibuat
   Future<void> _muatRekamMedis() async {
     try {
-      final snap = await _rekamMedisRef
-          .where('idPasien', isEqualTo: widget.pasien.idPasien)
-          .limit(1)
-          .get();
+      final rows = await _resepService.daftarRekamMedis(
+        widget.pasien.idPasien,
+      );
 
       if (!mounted) return;
-      if (snap.docs.isNotEmpty) {
-        final doc = snap.docs.first;
-        final data = doc.data() as Map<String, dynamic>? ?? {};
+      if (rows.isNotEmpty) {
+        final doc = rows.first;
+        final data = (doc['data'] as Map<String, dynamic>?) ?? {};
         final gejalaRaw = data['gejala'];
 
         setState(() {
-          _existingDocId = doc.id;
+          _existingDocId = (doc['idRekamMedis'] as num?)?.toInt();
           keluhanController.text = (data['keluhan'] ?? '').toString();
           diagnosisController.text = (data['diagnosis'] ?? '').toString();
           terapiController.text = (data['terapi'] ?? '').toString();
@@ -97,51 +94,34 @@ class _RekamMedisPageState extends State<RekamMedisPage> {
     }
   }
 
-  // CREATE / UPDATE ke Firestore
-  Future<void> _simpanKeFirestore(Map<String, dynamic> dataRekamMedis) async {
+  // CREATE ke MySQL lewat API (server juga mengubah status pasien)
+  Future<void> _simpanKeServer(Map<String, dynamic> dataRekamMedis) async {
     if (_isSaving) return;
     setState(() => _isSaving = true);
 
     try {
-      final uid = FirebaseAuth.instance.currentUser?.uid;
-      final batch = FirebaseFirestore.instance.batch();
+      final idDokter = AuthService.instance.pengguna?.idPengguna;
 
       final payload = {
         'idPasien': widget.pasien.idPasien,
         'nomorAntrean': widget.pasien.nomorAntrean,
         'namaPasien': widget.pasien.nama,
-        'idDokter': uid,
+        'idDokter': idDokter,
+        'statusPasien': 'Selesai',
         'gejala': List<String>.from(gejalaDipilih),
         'keluhan': keluhanController.text.trim(),
         'diagnosis': diagnosisController.text.trim(),
         'terapi': terapiController.text.trim(),
         'catatan': catatanController.text.trim(),
-        'updatedAt': FieldValue.serverTimestamp(),
       };
 
-      if (_existingDocId != null) {
-        batch.update(_rekamMedisRef.doc(_existingDocId), payload);
-      } else {
-        final newDoc = _rekamMedisRef.doc();
-        batch.set(newDoc, {
-          ...payload,
-          'idRekamMedis': newDoc.id,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      }
-
-      batch.update(_pasienRef.doc(widget.pasien.idPasien), {
-        'status': 'Selesai',
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-
-      await batch.commit();
+      await _resepService.buatRekamMedis(payload);
 
       if (!mounted) return;
       Navigator.pop(context, dataRekamMedis);
-      tampilkanPesan('Rekam medis berhasil disimpan ke Firebase.');
-    } on FirebaseException catch (e) {
-      tampilkanPesan('Gagal menyimpan (${e.code}): ${e.message ?? '-'}');
+      tampilkanPesan('Rekam medis berhasil disimpan.');
+    } on ApiException catch (e) {
+      tampilkanPesan('Gagal menyimpan: ${e.pesan}');
     } catch (e) {
       tampilkanPesan('Terjadi kesalahan saat menyimpan: $e');
     } finally {
@@ -157,7 +137,7 @@ class _RekamMedisPageState extends State<RekamMedisPage> {
     setState(() => _isSaving = true);
 
     try {
-      await _rekamMedisRef.doc(_existingDocId).delete();
+      await _resepService.hapusRekamMedis(_existingDocId!);
       if (!mounted) return;
       setState(() {
         _existingDocId = null;
@@ -579,7 +559,7 @@ class _RekamMedisPageState extends State<RekamMedisPage> {
                   ? null
                   : () async {
                       Navigator.pop(dialogContext);
-                      await _simpanKeFirestore(dataRekamMedis);
+                      await _simpanKeServer(dataRekamMedis);
                     },
               child: Text(_isSaving ? 'Menyimpan...' : 'Konfirmasi'),
             ),

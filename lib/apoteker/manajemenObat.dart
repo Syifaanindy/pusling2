@@ -1,5 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -7,6 +5,8 @@ import 'dashboard_apoteker.dart';
 import 'tambahObat.dart';
 import 'editObat.dart';
 import '../login.dart';
+import '../models/obat.dart';
+import '../services/obat_service.dart';
 import 'obatNonaktif.dart';
 
 class ManajemenObatPage extends StatefulWidget {
@@ -30,13 +30,11 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
 
   bool _isKelolaAktif = false;
 
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  final ObatService _obatService = const ObatService();
 
   // EDIT OBAT
-  Future<void> _editObat(
-    QueryDocumentSnapshot<Map<String, dynamic>> doc,
-  ) async {
-    final data = doc.data();
+  Future<void> _editObat(Obat doc) async {
+    final data = doc.toMap();
 
     final hasil = await Navigator.push<Map<String, dynamic>>(
       context,
@@ -56,7 +54,7 @@ class _ManajemenObatPageState extends State<ManajemenObatPage> {
     if (hasil == null) return;
 
     try {
-      await _firestore.collection('Obat').doc(doc.id).update({
+      await _obatService.ubah(int.parse(doc.idObat!), {
         'kodeKFA': hasil['kodeKFA'],
         'namaObat': hasil['nama'],
         'berat': hasil['berat'],
@@ -109,18 +107,14 @@ Future<void> _hapusObat(String idObat, String namaObat) async {
   if (konfirmasi != true) return;
 
   try {
-    // Periksa riwayat stok obat.
-    final stok = await _firestore
-        .collection('StokObat')
-        .where('idObat', isEqualTo: idObat)
-        .limit(1)
-        .get();
+    // Periksa riwayat stok obat dari API.
+    final semuaObat = await _obatService.daftar();
+    final ditemukan = semuaObat.where((o) => o.idObat == idObat).toList();
 
-    if (stok.docs.isNotEmpty) {
+    if (ditemukan.isNotEmpty &&
+        (ditemukan.first.stokAwal > 0 || ditemukan.first.stokSekarang > 0)) {
       // Jika memiliki riwayat stok, nonaktifkan obat.
-      await _firestore.collection('Obat').doc(idObat).update({
-        'statusAktif': false,
-      });
+      await _obatService.ubahStatusAktif(int.parse(idObat), false);
 
       if (!mounted) return;
 
@@ -131,7 +125,7 @@ Future<void> _hapusObat(String idObat, String namaObat) async {
       );
     } else {
       // Jika belum memiliki riwayat stok, hapus permanen.
-      await _firestore.collection('Obat').doc(idObat).delete();
+      await _obatService.hapus(int.parse(idObat));
 
       if (!mounted) return;
 
@@ -176,9 +170,7 @@ Future<void> _nonaktifkanObat(String idObat, String namaObat) async {
   if (konfirmasi != true) return;
 
   try {
-    await _firestore.collection('Obat').doc(idObat).update({
-      'statusAktif': false,
-    });
+    await _obatService.ubahStatusAktif(int.parse(idObat), false);
 
     if (!mounted) return;
 
@@ -466,12 +458,10 @@ Future<void> _nonaktifkanObat(String idObat, String namaObat) async {
                   ),
                 ],
               ),
-              child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                stream: _firestore
-                    .collection('Obat')
-                    .where('statusAktif', isEqualTo: true)
-                    .orderBy('namaObat')
-                    .snapshots(),
+              child: StreamBuilder<List<Obat>>(
+                stream: Stream.fromFuture(
+                  _obatService.daftar(aktif: '1'),
+                ),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting) {
                     return const Center(
@@ -486,7 +476,7 @@ Future<void> _nonaktifkanObat(String idObat, String namaObat) async {
                     return const Text('Gagal memuat data obat.');
                   }
 
-                  final docs = snapshot.data?.docs ?? [];
+                  final docs = snapshot.data ?? [];
 
                   if (docs.isEmpty) {
                     return Center(
@@ -638,12 +628,10 @@ Future<void> _nonaktifkanObat(String idObat, String namaObat) async {
   }
 
   // ITEM DAFTAR OBAT
-  Widget _buildMedicineRow(
-    QueryDocumentSnapshot<Map<String, dynamic>> doc,
-    int index,
-    int total,
-  ) {
-    final obat = doc.data();
+  Widget _buildMedicineRow(Obat doc, int index, int total) {
+    final obat = doc.toMap();
+    final stokAwal = obat['stokAwal'] ?? '-';
+    final stokAkhir = obat['stokAkhir'] ?? '-';
 
     return Column(
       children: [
@@ -739,26 +727,9 @@ Future<void> _nonaktifkanObat(String idObat, String namaObat) async {
 
               const SizedBox(width: 5),
 
-              // DATA STOK DARI FIRESTORE
-              StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                stream: widget.idJadwal == null
-                    ? null
-                    : _firestore
-                        .collection('StokObat')
-                        .where('idObat', isEqualTo: doc.id)
-                        .where('idJadwal', isEqualTo: widget.idJadwal)
-                        .limit(1)
-                        .snapshots(),
-                builder: (context, stokSnapshot) {
-                  final stokData =
-                      stokSnapshot.data?.docs.isNotEmpty == true
-                          ? stokSnapshot.data!.docs.first.data()
-                          : null;
-
-                  final stokAwal = stokData?['stokAwal'] ?? '-';
-                  final stokAkhir = stokData?['stokAkhir'] ?? '-';
-
-                  return Row(
+              // DATA STOK DARI API
+              // STOK DARI API (digabung di ObatService.daftar)
+                  Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       // STOK AWAL
@@ -816,9 +787,7 @@ Future<void> _nonaktifkanObat(String idObat, String namaObat) async {
                         ),
                       ),
                     ],
-                  );
-                },
-              ),
+                  ),
             ],
           ),
         ),
@@ -843,7 +812,7 @@ Future<void> _nonaktifkanObat(String idObat, String namaObat) async {
                 ),
                 TextButton.icon(
                   onPressed: () => _hapusObat(
-                    doc.id,
+                    doc.idObat ?? '',
                     obat['namaObat'] ?? 'Obat',
                   ),
                   icon: const Icon(
@@ -857,7 +826,7 @@ Future<void> _nonaktifkanObat(String idObat, String namaObat) async {
                 ),
                 TextButton.icon(
                   onPressed: () => _nonaktifkanObat(
-                    doc.id,
+                    doc.idObat ?? '',
                     obat['namaObat'] ?? 'Obat',
                   ),
                   icon: const Icon(

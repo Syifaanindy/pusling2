@@ -1,8 +1,9 @@
 
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../models/obat.dart';
+import '../services/obat_service.dart';
 import 'manajemenObat.dart';
 
 class ObatNonaktifPage extends StatefulWidget {
@@ -19,7 +20,7 @@ class _ObatNonaktifPageState extends State<ObatNonaktifPage> {
   static const Color mutedText = Color(0xFF64748B);
   static const Color lightBlue = Color(0xFFEBF3FB);
 
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  final ObatService _obatService = const ObatService();
 
   // AKTIFKAN KEMBALI OBAT
   Future<void> _aktifkanObat(
@@ -51,9 +52,7 @@ class _ObatNonaktifPageState extends State<ObatNonaktifPage> {
     if (konfirmasi != true) return;
 
     try {
-      await _firestore.collection('Obat').doc(idObat).update({
-        'statusAktif': true,
-      });
+      await _obatService.ubahStatusAktif(int.parse(idObat), true);
 
       if (!mounted) return;
 
@@ -235,13 +234,10 @@ class _ObatNonaktifPageState extends State<ObatNonaktifPage> {
                   ),
                 ],
               ),
-              child: StreamBuilder<
-                  QuerySnapshot<Map<String, dynamic>>>(
-                stream: _firestore
-                    .collection('Obat')
-                    .where('statusAktif', isEqualTo: false)
-                    .orderBy('namaObat')
-                    .snapshots(),
+              child: StreamBuilder<List<Obat>>(
+                stream: Stream.fromFuture(
+                  _obatService.daftar(aktif: '0'),
+                ),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState ==
                       ConnectionState.waiting) {
@@ -263,7 +259,7 @@ class _ObatNonaktifPageState extends State<ObatNonaktifPage> {
                     );
                   }
 
-                  final docs = snapshot.data?.docs ?? [];
+                  final docs = snapshot.data ?? [];
 
                   if (docs.isEmpty) {
                     return Center(
@@ -283,7 +279,7 @@ class _ObatNonaktifPageState extends State<ObatNonaktifPage> {
                   return Column(
                     children: List.generate(docs.length, (index) {
                       final doc = docs[index];
-                      final obat = doc.data();
+                      final obat = doc.toMap();
 
                       return Column(
                         children: [
@@ -381,7 +377,7 @@ class _ObatNonaktifPageState extends State<ObatNonaktifPage> {
                                 // TOMBOL AKTIFKAN KEMBALI
                                 TextButton.icon(
                                   onPressed: () => _aktifkanObat(
-                                    doc.id,
+                                    doc.idObat ?? '',
                                     obat['namaObat'] ?? 'Obat',
                                   ),
                                   icon: const Icon(

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../models/pasien.dart';
+import '../services/auth_service.dart';
+import '../services/jadwal_service.dart';
+import '../services/pasien_service.dart';
 import 'antrean_puskesmas.dart';
 import 'jadwal_puskesmas.dart';
 import 'profil_puskesmas.dart';
@@ -53,25 +55,11 @@ class _DashboardPuskesmasState extends State<DashboardPuskesmas> {
   }
 
   Future<void> _loadNamaPuskesmas() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return;
-
-    try {
-      final doc = await FirebaseFirestore.instance
-          .collection('Users')
-          .doc(user.uid)
-          .get();
-
-      if (doc.exists && doc.data() != null) {
-        final nama = doc.data()!['nama']?.toString();
-        if (nama != null && nama.isNotEmpty && mounted) {
-          setState(() {
-            _namaPuskesmas = nama;
-          });
-        }
-      }
-    } catch (e) {
-      debugPrint('Gagal memuat nama user: $e');
+    // Nama dari sesi SQLite (AuthService saat login via API MySQL).
+    final pengguna = AuthService.instance.pengguna;
+    final nama = pengguna?.nama;
+    if (nama != null && nama.isNotEmpty && mounted) {
+      setState(() => _namaPuskesmas = nama);
     }
   }
 
@@ -87,10 +75,10 @@ class _DashboardPuskesmasState extends State<DashboardPuskesmas> {
     return Scaffold(
       backgroundColor: const Color(0xFFF7F9FC),
       body: SafeArea(
-        child: StreamBuilder<QuerySnapshot>(
-          stream: FirebaseFirestore.instance.collection('Pasien').snapshots(),
+        child: StreamBuilder<List<Pasien>>(
+          stream: const PasienService().dengarkanPasien(),
           builder: (context, pasienSnapshot) {
-            final pasienDocs = pasienSnapshot.data?.docs ?? [];
+            final pasienDocs = pasienSnapshot.data ?? [];
             final int totalPasien = pasienDocs.length;
 
             int sudahDilayani = 0;
@@ -98,7 +86,7 @@ class _DashboardPuskesmasState extends State<DashboardPuskesmas> {
             int diperiksa = 0;
 
             for (final doc in pasienDocs) {
-              final data = doc.data() as Map<String, dynamic>? ?? {};
+              final data = doc.toMap();
               final status = (data['status'] ?? '').toString();
               if (status == 'Selesai') {
                 sudahDilayani++;
@@ -112,21 +100,17 @@ class _DashboardPuskesmasState extends State<DashboardPuskesmas> {
             final double progress =
                 totalPasien > 0 ? (sudahDilayani / totalPasien).clamp(0.0, 1.0) : 0.0;
 
-            return StreamBuilder<QuerySnapshot>(
-              stream: FirebaseFirestore.instance
-                  .collection('jadwal_pusling')
-                  .orderBy('tanggal', descending: false)
-                  .snapshots(),
+            return StreamBuilder<List<Map<String, dynamic>>>(
+              stream: Stream.fromFuture(const JadwalService().daftar()),
               builder: (context, jadwalSnapshot) {
-                final jadwalDocs = jadwalSnapshot.data?.docs ?? [];
+                final jadwalDocs = jadwalSnapshot.data ?? [];
                 final int totalTitik = jadwalDocs.length;
 
                 String judulOperasional = 'Pusling Wilayah Sukamaju';
                 String waktuOperasional = '08.00 – 13.00 WIB';
 
                 if (jadwalDocs.isNotEmpty) {
-                  final firstData =
-                      jadwalDocs.first.data() as Map<String, dynamic>? ?? {};
+                  final firstData = jadwalDocs.first;
                   final wilayah = (firstData['wilayah'] ?? '').toString();
                   final waktu = (firstData['waktu'] ?? '').toString();
                   if (wilayah.isNotEmpty) judulOperasional = wilayah;
@@ -479,7 +463,7 @@ class _DashboardPuskesmasState extends State<DashboardPuskesmas> {
                         iconColor: tealGreen,
                         iconBg: const Color(0xFFE4F7EF),
                         title: 'Jadwal Kegiatan Pusling',
-                        subtitle: '$totalTitik agenda terdaftar di Firestore',
+                        subtitle: '$totalTitik agenda terdaftar di server',
                         onTap: () {
                           Navigator.pushReplacement(
                             context,

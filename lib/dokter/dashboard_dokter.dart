@@ -1,9 +1,10 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../login.dart';
+import '../data/remote/dio_client.dart' show ApiException;
 import '../models/pasien.dart';
+import '../services/auth_service.dart';
+import '../services/pasien_service.dart';
 import 'rekam_medis.dart';
 import 'resep_page.dart';
 
@@ -20,30 +21,7 @@ class _DashboardDokterState extends State<DashboardDokter> {
   static const Color darkText = Color(0xFF243447);
   static const Color mutedText = Color(0xFF7B8794);
 
-  final CollectionReference _pasienRef =
-      FirebaseFirestore.instance.collection('Pasien');
-
-  Pasien _pasienFromDoc(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>? ?? {};
-    final umurRaw = data['umur'];
-    final int umurInt = umurRaw is int
-        ? umurRaw
-        : int.tryParse(umurRaw?.toString().replaceAll(RegExp(r'[^0-9]'), '') ?? '') ?? 0;
-
-    final kategori = (data['kategoriPasien'] ?? data['keterangan'] ?? '-').toString();
-    final jenisKelamin = (data['jenisKelamin'] ?? kategori).toString();
-    final idPasien = (data['idPasien'] ?? doc.id).toString();
-
-    return Pasien(
-      idPasien: idPasien,
-      nama: (data['nama'] ?? '').toString(),
-      umur: umurInt,
-      jenisKelamin: jenisKelamin,
-      nomorAntrean: (data['nomorAntrean'] ?? '-').toString(),
-      status: (data['status'] ?? 'Menunggu').toString(),
-      keterangan: kategori,
-    );
-  }
+  final PasienService _pasienService = const PasienService();
 
   void _pesan(String msg) {
     if (!mounted) return;
@@ -84,16 +62,13 @@ class _DashboardDokterState extends State<DashboardDokter> {
     );
   }
 
-  // MENGUBAH STATUS PASIEN DI FIRESTORE (UPDATE)
+  // MENGUBAH STATUS PASIEN DI MYSQL (UPDATE)
   Future<void> _ubahStatus(Pasien pasien, String statusBaru) async {
     try {
-      await _pasienRef.doc(pasien.idPasien).update({
-        'status': statusBaru,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
+      await _pasienService.ubahStatus(pasien.idPasien, statusBaru);
       _pesan('Status ${pasien.nama} diubah menjadi $statusBaru.');
-    } on FirebaseException catch (e) {
-      _pesan('Gagal mengubah status (${e.code}): ${e.message ?? '-'}');
+    } on ApiException catch (e) {
+      _pesan('Gagal mengubah status: ${e.pesan}');
     } catch (e) {
       _pesan('Gagal mengubah status: $e');
     }
@@ -146,7 +121,7 @@ class _DashboardDokterState extends State<DashboardDokter> {
                 if (widget.onLogout != null) {
                   widget.onLogout!();
                 }
-                await FirebaseAuth.instance.signOut();
+                await AuthService.instance.logout();
                 if (!context.mounted) return;
                 Navigator.pushAndRemoveUntil(
                   context,
@@ -177,8 +152,11 @@ class _DashboardDokterState extends State<DashboardDokter> {
           ),
         ],
       ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: _pasienRef.orderBy('createdAt', descending: false).snapshots(),
+      body: StreamBuilder<List<Pasien>>(
+        // Polling API; dibalik agar urutan lama->baru sama seperti sebelumnya.
+        stream: _pasienService
+            .dengarkanPasien()
+            .map((daftar) => daftar.reversed.toList()),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
@@ -197,8 +175,7 @@ class _DashboardDokterState extends State<DashboardDokter> {
             );
           }
 
-          final docs = snapshot.data?.docs ?? [];
-          final daftarPasien = docs.map(_pasienFromDoc).toList();
+          final daftarPasien = snapshot.data ?? [];
           final totalPasien = daftarPasien.length;
           final belumDiperiksa =
               daftarPasien.where((p) => p.status == 'Menunggu').length;
@@ -692,10 +669,10 @@ class _DashboardDokterState extends State<DashboardDokter> {
                 label: 'Resep',
                 isActive: false,
                 onTap: () async {
-                  final snap = await _pasienRef.limit(1).get();
+                  final daftar = await _pasienService.daftar();
                   if (!context.mounted) return;
-                  if (snap.docs.isNotEmpty) {
-                    _bukaResep(context, _pasienFromDoc(snap.docs.first));
+                  if (daftar.isNotEmpty) {
+                    _bukaResep(context, daftar.first);
                   } else {
                     _pesan('Belum ada pasien untuk dibuatkan resep.');
                   }
